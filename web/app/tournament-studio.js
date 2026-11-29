@@ -22,7 +22,7 @@ import { debounce, endOnGripLeave, escapeHtml, flashWindow, markSelectable, rafC
 import { createMultiSelect, selectionTargets } from "./multi-select.js";
 import { crashErrorLine, CRASH_TOAST_DURATION_MS, EVT, EVT_PREFIX, KIND, STATUS, STATUS_RANK, TOURNAMENTS_ENDPOINT } from "./tournament-events.js";
 import { emptyStateNodes, fastchessMissing, removeSelected, ribbonHtml, setStartVerb, tournamentActions, watchTournamentSettings } from "./tournaments.js";
-import { RESULT, SIDE } from "./chess-consts.js";
+import { RESULT, SIDE, SIDE_LABEL } from "./chess-consts.js";
 import { addLogEntry, applyEventKind, backfillEvent, createLiveState, seedFromDetail } from "./tournament-live-state.js";
 import { closeAllLiveGames, getLiveWindows, LIVE_MIN_HEIGHT, LIVE_MIN_WIDTH, openFrozenGameWindow, openLiveGameWindow, replayTournamentGame, syncWaitingOverlays } from "./tournament-live-game.js";
 import { makeStandingsBody, renderStandings } from "./tournament-standings.js";
@@ -682,9 +682,9 @@ const RESULT_RANK = Object.freeze({
 const HISTORY_COLUMNS = [
   { key: HK.NUM, label: "#", width: 12, alwaysOn: true, firstDir: SORT_DIR.ASC, numeric: true, tiebreak: true,
     tdClass: "studio-history-num", cell: (r) => r[HK.NUM] },
-  { key: SIDE.WHITE, label: "White", width: 20, firstDir: SORT_DIR.ASC,
+  { key: SIDE.WHITE, label: SIDE_LABEL[SIDE.WHITE], width: 20, firstDir: SORT_DIR.ASC,
     tdTitle: (r) => r[SIDE.WHITE], cell: (r) => escapeHtml(r[SIDE.WHITE]) },
-  { key: SIDE.BLACK, label: "Black", width: 20, firstDir: SORT_DIR.ASC,
+  { key: SIDE.BLACK, label: SIDE_LABEL[SIDE.BLACK], width: 20, firstDir: SORT_DIR.ASC,
     tdTitle: (r) => r[SIDE.BLACK], cell: (r) => escapeHtml(r[SIDE.BLACK]) },
   { key: HK.RESULT, label: "Result", width: 13, firstDir: SORT_DIR.ASC, rank: RESULT_RANK,
     tdClass: "studio-history-result", cell: (r) => escapeHtml(r[HK.RESULT]) },

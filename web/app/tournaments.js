@@ -20,6 +20,7 @@ import { attachMenuNav, focusFirstItem, MENU_CHECKED_CLASS, MENU_OPEN_CLASS, MEN
 import { HOST_ONLY_CLASS, isRemote } from "./role.js";
 import { STORAGE_KEY } from "./storage-keys.js";
 import { loadRaw, saveRaw } from "./storage.js";
+import { keepEnds } from "./text-utils.js";
 import {
   buildEngineMatcher,
   engineRefFromRegistry,
@@ -78,10 +79,6 @@ const STANDINGS_VIEW_ITEMS = [
   [".tmb-sys-standings", STANDINGS_VIEW.TABLE],
   [".tmb-sys-crosstable", STANDINGS_VIEW.CROSSTABLE],
 ];
-// Unicode ellipsis is intentional: this glyph is rendered into the
-// tournament-id span (user-facing), not a code token. ASCII-only rule
-// does not apply to surfaced UI text.
-const ID_ELLIPSIS = "…";
 // Arena list sort keys: each is the tournament field it sorts on.
 const SORT_BY = Object.freeze({
   NAME: "name", STATUS: "status", CREATED: "created_at", STARTED: "started_at",
@@ -215,15 +212,11 @@ function fitMiddleEllipsis(el, full) {
   let lo = 1, hi = full.length - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
-    const head = Math.ceil(mid / 2);
-    const tail = mid - head;
-    el.textContent = full.slice(0, head) + ID_ELLIPSIS + full.slice(full.length - tail);
+    el.textContent = keepEnds(full, mid);
     if (el.scrollWidth <= el.clientWidth) lo = mid;
     else hi = mid - 1;
   }
-  const head = Math.ceil(lo / 2);
-  const tail = lo - head;
-  el.textContent = full.slice(0, head) + ID_ELLIPSIS + full.slice(full.length - tail);
+  el.textContent = keepEnds(full, lo);
 }
 
 function formatGames(t) {

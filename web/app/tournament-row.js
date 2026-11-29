@@ -5,12 +5,9 @@
 
 import { STATUS } from "./tournament-events.js";
 import { escapeHtml } from "./wb-utils.js";
+import { MIDDOT_SEP } from "./text-utils.js";
 import { baseCompare, SORT_DIR } from "./col-sort.js";
 import { formatShortDate, formatType } from "./tournament-format.js";
-
-// Shared status-strip separator (the tournament progress label, the SPRT
-// line, the H2H banner). Exported so those strips read consistently.
-export const MIDDOT = "\u00B7";
 
 // Empty-state message shared by the standings and H2H surfaces.
 export const NO_GAMES_MSG = "No completed games yet.";
@@ -100,7 +97,7 @@ export function progressBarHtml(played, total) {
 }
 
 function progressLabelText(played, total) {
-  return `${played} / ${total} ${MIDDOT} ${pctOf(played, total)}%`;
+  return `${played} / ${total}${MIDDOT_SEP}${pctOf(played, total)}%`;
 }
 
 export function progressLabelHtml(played, total) {

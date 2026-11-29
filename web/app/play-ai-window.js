@@ -19,7 +19,10 @@ import {
   isPinnedToBottom,
   markSelectable,
   scrollToBottom,
+  sidePovScore,
 } from "./wb-utils.js";
+import { SIDE, SIDE_LABEL } from "./chess-consts.js";
+import { MIDDOT_SEP } from "./text-utils.js";
 import { isRemote } from "./role.js";
 import { STORAGE_KEY } from "./storage-keys.js";
 import { loadRaw, saveRaw } from "./storage.js";
@@ -95,17 +98,16 @@ function fmtUsageSummary(u, provider) {
   const fresh = u.input_tokens || 0;
   const inTotal = fresh + cached + written;
   const out = u.output_tokens || 0;
-  const sep = " \u00b7 ";
   const inPart = cached > 0
     ? `${inTotal.toLocaleString()} in (${cached.toLocaleString()} cached)`
     : `${inTotal.toLocaleString()} in`;
-  let line = `tokens: ${inPart}${sep}${out.toLocaleString()} out`;
+  let line = `tokens: ${inPart}${MIDDOT_SEP}${out.toLocaleString()} out`;
   const weights = EFF_IN_WEIGHTS[provider];
   if (weights && (cached > 0 || written > 0)) {
     const effective = Math.round(
       fresh + written * weights.write + cached * weights.read
     );
-    line += `${sep}~${fmtTokensCompact(effective)} eff. in`;
+    line += `${MIDDOT_SEP}~${fmtTokensCompact(effective)} eff. in`;
   }
   return line;
 }
@@ -619,21 +621,28 @@ export function isAiOpen() {
   return inst.mounted;
 }
 
-const ENGINE_ONLY_LEAD = "Engine analysis appears in ";
-const ENGINE_ONLY_MID = ". To use AI, switch providers in ";
+const ENGINE_ONLY_LEAD = "See ";
+const ENGINE_ONLY_MID = " for moves. For AI commentary, switch providers in ";
 // The window's right-click entry: it opens a dialog.
 const SETTINGS_MENU_LABEL = "Settings...";
 const ENGINE_ONLY_CLASS = "play-ai-engine-only";
+// Verdict bands (cp, White's POV); mirror the server's playbook
+// SV_AI_PLAYBOOK_EDGE_CP / SV_AI_PLAYBOOK_DECISIVE_CP defaults.
+const VERDICT_EDGE_CP = 100;
+const VERDICT_DECISIVE_CP = 300;
+const VERDICT_EQUAL = "The position is equal.";
+const VERDICT_SEP = "\n\n";
 
 function openAiSettings() {
   openSettings(SETTINGS_TAB_ANALYSIS);
 }
 
+// The stand-in's verdict span; non-null also marks the panel engine-only.
+let verdictEl = null;
+
 // Engine-only stand-in body, spinner on until Stop; resetAi() clears it.
 // Phones skip it (inline below the board, it costs scarce height), but
 // still drop a prior AI run's panel. showLines opens or reveals Search Lines.
-let engineOnly = false;
-
 export function openAiEngineOnly(showLines) {
   if (isMobileLayout()) {
     if (inst.mounted) inst.close();
@@ -645,16 +654,33 @@ export function openAiEngineOnly(showLines) {
   setAiStatus(AI_STATE.ENGINE);
   const note = document.createElement("p");
   note.className = ENGINE_ONLY_CLASS;
-  note.append(ENGINE_ONLY_LEAD, deepLink(PV_TABLE_TITLE, showLines));
+  verdictEl = document.createElement("span");
+  note.append(verdictEl, ENGINE_ONLY_LEAD, deepLink(PV_TABLE_TITLE, showLines));
   // Remote clients can't open Settings.
   if (isRemote()) note.append(".");
   else note.append(ENGINE_ONLY_MID, settingsLink(SETTINGS_TAB_ANALYSIS), ".");
   inst.body?._rounds.append(note);
-  engineOnly = true;
 }
 
 export function isAiEngineOnly() {
-  return inst.mounted && engineOnly;
+  return inst.mounted && !!verdictEl;
+}
+
+// Mate 0 (side to move mated) gets no verdict.
+function verdictText({ mate, cp }) {
+  const leader = SIDE_LABEL[(mate || cp) > 0 ? SIDE.WHITE : SIDE.BLACK];
+  if (mate) return `${leader} mates in ${Math.abs(mate)}.`;
+  if (cp == null) return "";
+  const margin = Math.abs(cp);
+  if (margin < VERDICT_EDGE_CP) return VERDICT_EQUAL;
+  return `${leader} is ${margin < VERDICT_DECISIVE_CP ? "slightly" : "clearly"} better.`;
+}
+
+// Engine-only stand-in verdict from the best line's score; null clears it.
+export function setEngineVerdict(score, pov = SIDE.WHITE) {
+  if (!isAiEngineOnly()) return;
+  const text = score ? verdictText(sidePovScore(score, pov === SIDE.WHITE)) : "";
+  verdictEl.textContent = text && text + VERDICT_SEP;
 }
 
 // The actual scroller is the inner .play-ai-scroll wrapper; the
@@ -718,7 +744,7 @@ export function resetAi() {
   checkStepPairs.clear();
   inst.body._currentRound = null;
   toolLabelLastIndex.clear();
-  engineOnly = false;
+  verdictEl = null;
   setAiStatus(AI_STATE.WAITING);
 }
 

@@ -7,7 +7,7 @@ import { mountBoard } from "./board.js";
 import { reportError, toast } from "./dialogs.js";
 import { activatePlay, confirmOpenInView, GAME_STATUS_PATH, importForView, OPEN_VERDICT } from "./open-in-view.js";
 import { APP_EVT } from "./app-events.js";
-import { SIDE, FEN_FIELD, fenSide, uciSquares } from "./chess-consts.js";
+import { SIDE, SIDE_LABEL, FEN_FIELD, fenSide, otherSide, uciSquares } from "./chess-consts.js";
 import { createEvalGraph } from "./eval-graph.js";
 import { createPvTable } from "./pv-table.js";
 import { STORAGE_KEY } from "./storage-keys.js";
@@ -770,12 +770,12 @@ export function openLiveGameWindow({ proxyId, gameId = null, windowKey = gameId 
 
   function setEngineColor(color) {
     engineColor = color;
-    const oppColor = color === SIDE.WHITE ? SIDE.BLACK : SIDE.WHITE;
-    const eName = engineName || (color === SIDE.WHITE ? "White" : "Black");
+    const oppColor = otherSide(color);
+    const eName = engineName || SIDE_LABEL[color];
     bottomNameEl.textContent = eName;
     bottomNameEl.title = eName;
     if (!opponentName) {
-      const oName = oppColor === SIDE.WHITE ? "White" : "Black";
+      const oName = SIDE_LABEL[oppColor];
       topNameEl.textContent = oName;
       topNameEl.title = oName;
     }
@@ -798,9 +798,8 @@ export function openLiveGameWindow({ proxyId, gameId = null, windowKey = gameId 
   // player's name into the header matching their color.
   function syncPvSideNames() {
     if (!engineColor) return;
-    const oppColor = engineColor === SIDE.WHITE ? SIDE.BLACK : SIDE.WHITE;
-    const eName = engineName || (engineColor === SIDE.WHITE ? "White" : "Black");
-    const oName = opponentName || (oppColor === SIDE.WHITE ? "White" : "Black");
+    const eName = engineName || SIDE_LABEL[engineColor];
+    const oName = opponentName || SIDE_LABEL[otherSide(engineColor)];
     pvNameWhiteEl.textContent = engineColor === SIDE.WHITE ? eName : oName;
     pvNameBlackEl.textContent = engineColor === SIDE.WHITE ? oName : eName;
   }
@@ -838,7 +837,7 @@ export function openLiveGameWindow({ proxyId, gameId = null, windowKey = gameId 
           positionPly = ply;
           // Opponent just completed ply-1; bank their final eval.
           if (lastOppInfo) {
-            addEvalSample(ply - 1, lastOppInfo, color === SIDE.WHITE ? SIDE.BLACK : SIDE.WHITE);
+            addEvalSample(ply - 1, lastOppInfo, otherSide(color));
             lastOppInfo = null;
           }
           pendingOwnPly = ply;
@@ -880,7 +879,7 @@ export function openLiveGameWindow({ proxyId, gameId = null, windowKey = gameId 
         }
         if (snapshot) break;
         startCountdown(clockTopEl, topTimeEl,
-          clockMs(lastWtime, lastBtime, engineColor === SIDE.WHITE ? SIDE.BLACK : SIDE.WHITE));
+          clockMs(lastWtime, lastBtime, otherSide(engineColor)));
         break;
     }
   }

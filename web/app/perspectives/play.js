@@ -6,7 +6,7 @@ import { mountGameView } from "../game-view.js";
 import { APP_EVT } from "../app-events.js";
 import { KIND, AI_KIND_PREFIX } from "../game-events.js";
 import { isRemote } from "../role.js";
-import { SIDE, FEN_STM, RESULT } from "../chess-consts.js";
+import { SIDE, SIDE_LABEL, FEN_STM, RESULT } from "../chess-consts.js";
 import { STORAGE_KEY } from "../storage-keys.js";
 import { sidePovScore } from "../wb-utils.js";
 import { alert as showAlert, apiErrorObject, buildToastActionButton, confirm, DETAILS_DIALOG_WIDTH, DETAILS_ICON, makeToastDismissBtn, OPEN_ENGINES_ACTION, reportAiError, reportError, SETTINGS_PATH, SETTINGS_TAB_ENGINES, settingsLink, stickyToast, toast } from "../dialogs.js";
@@ -49,6 +49,7 @@ import {
   latestVisibleAiProse,
   isAiProgressStep,
   showAiSearchMove,
+  setEngineVerdict,
 } from "../play-ai-window.js";
 import { terminationLabel } from "../format-termination.js";
 import { editAnnotation } from "../annotation-dialog.js";
@@ -1366,8 +1367,9 @@ function refreshButtons(state) {
   window.dispatchEvent(new CustomEvent(APP_EVT.RIBBON_ACTIVE, { detail: { el: activeRibbon } }));
   if (state.editing) {
     const isWhite = state.view.getEditSide() === FEN_STM.WHITE;
-    state.el.editSideBtn.setAttribute("aria-label", `Side to move: ${isWhite ? "White" : "Black"}`);
-    state.el.editSideBtn.setAttribute("title", `Side to move: ${isWhite ? "White" : "Black"}`);
+    const sideLabel = `Side to move: ${SIDE_LABEL[isWhite ? SIDE.WHITE : SIDE.BLACK]}`;
+    state.el.editSideBtn.setAttribute("aria-label", sideLabel);
+    state.el.editSideBtn.setAttribute("title", sideLabel);
     state.el.editSideBtn.classList.toggle("is-active", !isWhite);
     state.el.editSideTogglePill.textContent = isWhite ? MSG.WHITE_TO_MOVE : MSG.BLACK_TO_MOVE;
     state.el.editSideTogglePill.classList.toggle("is-black", !isWhite);
@@ -2472,6 +2474,7 @@ export const playPerspective = {
       fetchLineOpenings: (fen, moves) =>
         ctx.api("POST", "/openings/line", { fen, moves }).then((r) => r.results),
       onBestMove: showAiSearchMove,
+      onBestScore: setEngineVerdict,
       onMove: async (uci) => {
         // Drop during analysis: exit analysis and play the move. A running
         // session asks first; a finished AI turn exits silently, matching

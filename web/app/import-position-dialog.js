@@ -18,6 +18,7 @@ import { isRemote } from "./role.js";
 import { loadJson, saveJson } from "./storage.js";
 import { mqNarrowDialog } from "./breakpoints.js";
 import { escapeHtml, makeIconButton, markSelectable, suppressMultiClickSelect } from "./wb-utils.js";
+import { truncateMiddle } from "./text-utils.js";
 
 // Format a summary dict {white, black, result, side_to_move, fen} into a
 // display string. `short: true` returns a compact form for tight UI (e.g.
@@ -42,7 +43,6 @@ const REPLACE_INCOMING_FALLBACK = "a different game";
 const ANALYSIS_WARNING = "Analysis will be closed.";
 const CONFIRM_TRUNC_MAX = 46;
 const RECENT_TRUNC_MAX = 40;
-const ELLIPSIS = "...";
 const DIALOG_TITLE = "Import";
 const MANAGE_DISCARD_MSG = "Discard the text you entered and open Settings?";
 const MANAGE_OK_LABEL = "Open Settings";
@@ -59,18 +59,6 @@ const MANAGE_ARIA = "Manage in Settings";
 // base width and put the tabs on top.
 const DIALOG_WIDTH_NARROW = "560px";
 const DIALOG_WIDTH_WIDE = "min(690px, 94vw)";
-
-// Shorten a string by keeping the head + tail with an ellipsis in the
-// middle. Preserves both ends, which matters for FENs (back rank info
-// lives at both extremes). Returns the input unchanged when already short.
-function truncateMiddle(text, max) {
-  if (!text || text.length <= max) return text;
-  if (max <= ELLIPSIS.length) return text.slice(0, Math.max(0, max));
-  const slot = max - ELLIPSIS.length;
-  const head = Math.ceil(slot / 2);
-  const tail = slot - head;
-  return text.slice(0, head) + ELLIPSIS + text.slice(text.length - tail);
-}
 
 // Shared modal shell for "viewed game" confirms: title, labeled summary rows,
 // optional analysis-cancel warning, Cancel/OK footer. Rows are pre-formatted

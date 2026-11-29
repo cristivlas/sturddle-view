@@ -4,7 +4,8 @@
 // tournament `detail` payload.
 
 import { SPRT, sprtVerdict } from "./tournament-events.js";
-import { LOADING_MSG, MIDDOT, NO_GAMES_MSG } from "./tournament-row.js";
+import { LOADING_MSG, NO_GAMES_MSG } from "./tournament-row.js";
+import { MIDDOT_SEP } from "./text-utils.js";
 import { STORAGE_KEY } from "./storage-keys.js";
 import { SORT_DIR } from "./col-sort.js";
 import { createTable } from "./data-table.js";
@@ -113,14 +114,14 @@ export function renderStandings(el, detail, studio = false) {
     const colorMod = concluded ? (isH1 ? " wb-sprt--h1" : " wb-sprt--h0") : "";
     const studioMod = studio ? " wb-sprt--studio" : "";
     const candidate = detail.engines?.[0]?.name ? escapeHtml(detail.engines[0].name) : "candidate";
-    const pairsText = sprt.pairs != null ? ` ${MIDDOT} ${sprt.pairs} pair${sprt.pairs === 1 ? "" : "s"}` : "";
+    const pairsText = sprt.pairs != null ? `${MIDDOT_SEP}${sprt.pairs} pair${sprt.pairs === 1 ? "" : "s"}` : "";
     const statusText = sprt.status === SPRT.H1
-      ? ` ${MIDDOT} H1`
+      ? `${MIDDOT_SEP}H1`
       : sprt.status === SPRT.H0
-        ? ` ${MIDDOT} H0`
+        ? `${MIDDOT_SEP}H0`
         : "";
     sprtSlot.innerHTML = `<div class="wb-sprt${colorMod}${studioMod}">` +
-      `SPRT ${candidate} [${sprt.elo0}, ${sprt.elo1}] ${MIDDOT} LLR=${llr.toFixed(2)} [${lo.toFixed(2)}, ${hi.toFixed(2)}]` +
+      `SPRT ${candidate} [${sprt.elo0}, ${sprt.elo1}]${MIDDOT_SEP}LLR=${llr.toFixed(2)} [${lo.toFixed(2)}, ${hi.toFixed(2)}]` +
       `${pairsText}${statusText}` +
       `</div>`;
   } else {

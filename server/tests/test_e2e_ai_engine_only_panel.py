@@ -26,7 +26,7 @@ from .conftest import serve_fake_engine, wait_perspective_ready  # noqa: E402
 PLAY_PERSP = "#play-perspective"
 _VIEWPORT = {"width": 1600, "height": 1000}
 _STAND_IN = ".play-ai-engine-only"
-_STAND_IN_LEAD = "Engine analysis appears in "
+_STAND_IN_TEXT = " for moves. "
 _STATUS_TEXT = ".play-ai-status-text"
 _SPINNER = ".play-ai-status wa-spinner"
 _ENGINE_SEARCH = "Running engine search..."
@@ -56,15 +56,15 @@ def _start_engine_only(base) -> str:
 
 async def _wait_stand_in_with_spinner(page) -> None:
     await page.wait_for_function(
-        """([standIn, lead, status, text, spinner]) => {
+        """([standIn, note, status, text, spinner]) => {
           const p = document.querySelector(standIn);
           const s = document.querySelector(status);
           const sp = document.querySelector(spinner);
-          return !!p && p.textContent.startsWith(lead)
+          return !!p && p.textContent.includes(note)
             && !!s && s.offsetParent !== null && s.textContent.trim() === text
             && !!sp && sp.offsetParent !== null;
         }""",
-        arg=[_STAND_IN, _STAND_IN_LEAD, _STATUS_TEXT, _ENGINE_SEARCH, _SPINNER],
+        arg=[_STAND_IN, _STAND_IN_TEXT, _STATUS_TEXT, _ENGINE_SEARCH, _SPINNER],
     )
 
 
