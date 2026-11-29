@@ -376,7 +376,7 @@ export function mountTournamentTemplateForm({
 
   // ---- Adjudication: Resign + Draw --------------------------------------
 
-  // Customary fastchess adjudication defaults — used to prefill the inputs
+  // Customary fastchess adjudication defaults -- used to prefill the inputs
   // when the user hasn't set anything. The on/off switch starts off; flipping
   // it on adopts these values, which the user can then override.
   const RESIGN_DEFAULTS = { movecount: 3, score: 700 };

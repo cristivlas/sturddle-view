@@ -5,7 +5,7 @@
 import { inlineSvgIcon, SETTINGS_TAB_PLAY } from "./dialogs.js";
 import { CHESS_CLOCK_SVG_INNER, CHESS_CLOCK_VIEW_BOX } from "./icons.js";
 import { makeDivider, makeSection, makeSettingSwitch } from "./settings-ui-helpers.js";
-import { SIDE } from "./chess-consts.js";
+import { SIDE, SIDE_LABEL } from "./chess-consts.js";
 
 // Mirrors HVE_DIFFICULTY_MIN/MAX on the server (config.py). MAX = full
 // strength; below it engine moves are softmax-sampled server-side.
@@ -56,7 +56,7 @@ export function buildPlayTab({
   humanSide.size = "small";
   humanSide.setAttribute("distance", "4");
   humanSide.value = initial.human_side ?? SIDE.WHITE;
-  for (const [val, label] of [[SIDE.WHITE, "White"], [SIDE.BLACK, "Black"], ["random", "Random"]]) {
+  for (const [val, label] of [[SIDE.WHITE, SIDE_LABEL[SIDE.WHITE]], [SIDE.BLACK, SIDE_LABEL[SIDE.BLACK]], ["random", "Random"]]) {
     const opt = document.createElement("wa-option");
     opt.value = val;
     opt.textContent = label;

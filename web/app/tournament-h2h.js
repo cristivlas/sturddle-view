@@ -8,16 +8,15 @@
 // list, both already in hand). The split keeps resize listeners from leaking
 // on each live repaint.
 
-import { RESULT } from "./chess-consts.js";
-import { MIDDOT, NO_GAMES_MSG } from "./tournament-row.js";
+import { RESULT, SIDE, SIDE_LABEL } from "./chess-consts.js";
+import { NO_GAMES_MSG } from "./tournament-row.js";
+import { MIDDOT_SEP } from "./text-utils.js";
 import { STORAGE_KEY } from "./storage-keys.js";
 import { createTable } from "./data-table.js";
 import { escapeHtml, markSelectable } from "./wb-utils.js";
 import { fmtSignedElo, fmtMargin } from "./tournament-format.js";
 
 const NA = "--";
-// Banner segment separator, matching the SPRT line and progress label.
-const SEP = ` ${MIDDOT} `;
 // Resize floor (default widths live on H2H_COLUMNS).
 const H2H_MIN_PCT = 6;
 const GROUP_ROW_CLASS = "h2h-group";
@@ -152,8 +151,8 @@ function engineRows(e, games) {
   return [
     { group: e.name },
     { engine: e.name, side: "Overall", ...overall, withElo: false },
-    { engine: e.name, side: "White", wins: white.wins, losses: white.losses, draws: white.draws, withElo: true },
-    { engine: e.name, side: "Black", wins: black.wins, losses: black.losses, draws: black.draws, withElo: true },
+    { engine: e.name, side: SIDE_LABEL[SIDE.WHITE], wins: white.wins, losses: white.losses, draws: white.draws, withElo: true },
+    { engine: e.name, side: SIDE_LABEL[SIDE.BLACK], wins: black.wins, losses: black.losses, draws: black.draws, withElo: true },
   ];
 }
 
@@ -163,8 +162,8 @@ function bannerHtml(engines) {
   const [a, b] = engines;
   return (
     `<div class="wb-sprt h2h-banner">` +
-    `${escapeHtml(a.name)} vs ${escapeHtml(b.name)}${SEP}` +
-    `${fmtRowElo(a)} Elo${SEP}LOS ${fmtLos(a.wins, a.losses, a.draws)}` +
+    `${escapeHtml(a.name)} vs ${escapeHtml(b.name)}${MIDDOT_SEP}` +
+    `${fmtRowElo(a)} Elo${MIDDOT_SEP}LOS ${fmtLos(a.wins, a.losses, a.draws)}` +
     `</div>`
   );
 }

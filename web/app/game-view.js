@@ -15,9 +15,10 @@ import {
 import { PLAYER_NAME_DEFAULT } from "./settings-dialog.js";
 import { APP_EVT } from "./app-events.js";
 import { KIND } from "./game-events.js";
-import { BEST_RANK, RESULT, SIDE, FEN_STM, fenSide, firstSanMove, stmSide, uciSquares } from "./chess-consts.js";
+import { BEST_RANK, RESULT, SIDE, SIDE_LABEL, FEN_STM, fenSide, firstSanMove, stmSide, uciSquares } from "./chess-consts.js";
 import { endOnGripLeave, fmtClock, fmtCount, fmtMoveNo, fmtScore, markSelectable, rafCoalesce } from "./wb-utils.js";
 import { STORAGE_KEY } from "./storage-keys.js";
+import { ELLIPSIS, MIDDOT_SEP } from "./text-utils.js";
 import { EVAL_GAUGE_HTML, setEvalGauge, setEvalGaugeFlipped } from "./eval-gauge.js";
 import { loadRaw, saveRaw } from "./storage.js";
 import { attachFrostMenu } from "./frost.js";
@@ -181,12 +182,10 @@ function renderMoveList(el, sanList, {
   }
 }
 
-// Unicode ellipsis is intentional: this glyph is rendered into the
-// clock-name span (user-facing), not a code token.
 function truncName(s) {
   if (!s) return s;
   const max = isMobileLayout() ? MAX_CLOCK_NAME_MOBILE : MAX_CLOCK_NAME_DESKTOP;
-  return s.length > max ? s.slice(0, max - 1) + "…" : s;
+  return s.length > max ? s.slice(0, max - 1) + ELLIPSIS : s;
 }
 
 // ---- FEN / opening / tablebase lines ------------------------------------
@@ -229,10 +228,10 @@ function setTablebase(ctx, tb) {
   if (ctx.tbInfo) {
     if (hasTb) {
       const wdl = ({ 2: "Win", 1: "Cursed win", 0: "Draw", "-1": "Blessed loss", "-2": "Loss" })[tb.wdl] ?? "--";
-      let s = hm !== null ? ` · ${wdl}` : wdl;
-      if (Number.isFinite(tb.dtz)) s += ` · DTZ ${tb.dtz}`;
-      if (Number.isFinite(tb.dtm)) s += ` · DTM ${tb.dtm}`;
-      if (tb.best) s += ` · ${tb.best}`;
+      let s = hm !== null ? `${MIDDOT_SEP}${wdl}` : wdl;
+      if (Number.isFinite(tb.dtz)) s += `${MIDDOT_SEP}DTZ ${tb.dtz}`;
+      if (Number.isFinite(tb.dtm)) s += `${MIDDOT_SEP}DTM ${tb.dtm}`;
+      if (tb.best) s += `${MIDDOT_SEP}${tb.best}`;
       ctx.tbInfo.textContent = s;
     } else {
       ctx.tbInfo.textContent = "";
@@ -739,8 +738,8 @@ function applyBoardUpdate(ctx, evt) {
   }
   // View mode: surface the PGN's player names instead of Human/engine.
   if (ctx.interactive && evt.payload.view) {
-    const w = evt.payload.view.white_name || "White";
-    const b = evt.payload.view.black_name || "Black";
+    const w = evt.payload.view.white_name || SIDE_LABEL[SIDE.WHITE];
+    const b = evt.payload.view.black_name || SIDE_LABEL[SIDE.BLACK];
     ctx.viewWhiteName = w;
     ctx.viewBlackName = b;
     // Bottom is white when not flipped (humanWhite acts as the orient
@@ -919,6 +918,7 @@ function applyEngineInfo(ctx, evt) {
   if (evt.payload.score) {
     setEvalGauge(ctx.evalGauge, evt.payload.score,
       { pov: evt.payload.pov, whiteToMove: isWhiteToMove(ctx) });
+    ctx.onBestScore?.(evt.payload.score, evt.payload.pov);
   }
   if (ctx.engineNodes && evt.payload.nodes != null) {
     ctx.engineNodes.textContent = fmtCount(evt.payload.nodes);
@@ -954,6 +954,7 @@ function applyEvent(ctx, evt) {
     case KIND.ENGINE_SEARCH_START:
       if (ctx.showEngineInfo) {
         clearEngineInfoFields(ctx);
+        ctx.onBestScore?.(null);
         // A new search on the same position (AI tool calls) must not keep
         // the previous search's lines on the board.
         ctx.board.clearAnalysisArrows();
@@ -995,13 +996,15 @@ function computeEditFen(ctx) {
 
 // ---- Markup -------------------------------------------------------------
 
+const CLOCK_PLACEHOLDER = "—";
+
 function boardHTML(showClocks) {
   return `
     <div class="game-view-board">
       ${showClocks ? `
       <div class="clock-row clock-top">
-        <span class="clock-name" data-side="top">—</span>
-        <span class="clock-time" data-time="top">—</span>
+        <span class="clock-name" data-side="top">${CLOCK_PLACEHOLDER}</span>
+        <span class="clock-time" data-time="top">${CLOCK_PLACEHOLDER}</span>
       </div>` : ""}
 
       <div class="board-frame">
@@ -1029,8 +1032,8 @@ function boardHTML(showClocks) {
 
       ${showClocks ? `
       <div class="clock-row clock-bottom">
-        <span class="clock-name" data-side="bottom">—</span>
-        <span class="clock-time" data-time="bottom">—</span>
+        <span class="clock-name" data-side="bottom">${CLOCK_PLACEHOLDER}</span>
+        <span class="clock-time" data-time="bottom">${CLOCK_PLACEHOLDER}</span>
       </div>` : ""}
     </div>
   `;
@@ -1326,6 +1329,9 @@ export function mountGameView(container, opts = {}) {
     fetchLineOpenings = null,
     // (san) => void: the best line's first move, each time its arrow is drawn.
     onBestMove = null,
+    // (score, pov) => void: the best line's score, each time the gauge
+    // updates; null when a new search starts.
+    onBestScore = null,
   } = opts;
   const showClocks = show.clocks !== false;
   const showMoves = show.moves !== false;
@@ -1345,7 +1351,7 @@ export function mountGameView(container, opts = {}) {
   const ready = new Promise((r) => { resolveReady = r; });
 
   const ctx = {
-    onMoveJump, onPlayMoveClick, forkInfoFn, onForkClick, fetchLineOpenings, onBestMove,
+    onMoveJump, onPlayMoveClick, forkInfoFn, onForkClick, fetchLineOpenings, onBestMove, onBestScore,
     interactive, showClocks, showMoves, showEngineInfo,
     ready, resolveReady,
 

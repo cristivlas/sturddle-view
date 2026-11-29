@@ -1,4 +1,4 @@
-// Configure Web Awesome to load from local paths only — no CDN.
+// Configure Web Awesome to load from local paths only -- no CDN.
 // Must run before any <wa-*> element gets upgraded. We import components
 // explicitly rather than relying on the auto-loader, which uses root-relative
 // URLs that don't honor setBasePath in our setup.
@@ -11,7 +11,7 @@ import {
 setBasePath("/ui/vendor/webawesome/");
 setIconPath("/ui/vendor/fontawesome-free/svgs");
 
-// Components used in the app — registered eagerly so autoloader is unnecessary.
+// Components used in the app -- registered eagerly so autoloader is unnecessary.
 import "../vendor/webawesome/components/icon/icon.js";
 import "../vendor/webawesome/components/dialog/dialog.js";
 import "../vendor/webawesome/components/button/button.js";

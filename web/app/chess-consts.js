@@ -7,6 +7,8 @@ export const SIDE = {
   WHITE: "white",
   BLACK: "black",
 };
+export const SIDE_LABEL = { [SIDE.WHITE]: "White", [SIDE.BLACK]: "Black" };
+export const otherSide = (side) => (side === SIDE.WHITE ? SIDE.BLACK : SIDE.WHITE);
 
 // FEN side-to-move field (second token); also the in-edit STM token.
 export const FEN_STM = {

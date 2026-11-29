@@ -295,13 +295,13 @@ export function mountBoard({ element, onMove, styleId }) {
                 onMove(event.squareFrom + event.squareTo + promo);
               }
             });
-            // Don't optimistically accept — server broadcasts the final position.
+            // Don't optimistically accept -- server broadcasts the final position.
             // Returning true would leave the pawn on the last rank under the dialog,
             // and the trailing mousedown re-hit-tests onto it, re-arming move input.
             return false;
           }
           const uci = event.squareFrom + event.squareTo;
-          // Optimistic acceptance — server validates and rebroadcasts position.
+          // Optimistic acceptance -- server validates and rebroadcasts position.
           onMove(uci);
           return true;
         }
@@ -328,7 +328,7 @@ export function mountBoard({ element, onMove, styleId }) {
   }
 
   // Two arrow types share one visual style (default) but differ by class
-  // tag so each can be replaced independently — own thinker vs opponent
+  // tag so each can be replaced independently -- own thinker vs opponent
   // (paired). Same color: arrows already differ by origin square; a
   // distinct color (esp. danger/red) would falsely read as an error.
   const setArrow = (fromUci, toUci) => setTypedArrow(ARROW_TYPE.default, fromUci, toUci);
@@ -482,7 +482,7 @@ export function mountBoard({ element, onMove, styleId }) {
       const v = board.view;
       if (v && typeof v.handleResize === "function") v.handleResize();
     } catch {
-      // ignore — worst case the board stays at the previous size until the
+      // ignore -- worst case the board stays at the previous size until the
       // next genuine container resize.
     }
   }

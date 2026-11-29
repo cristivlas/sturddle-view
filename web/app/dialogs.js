@@ -664,7 +664,7 @@ export function deepLink(text, onClick) {
   return link;
 }
 
-/** In-prose "⚙ Settings" link opening `tab`. The gear sits inside the link:
+/** In-prose gear + "Settings" link opening `tab`. The gear sits inside the link:
  *  same target, so no second tab stop. Icon-only gears use openSettingsAction.
  *  `gear: false` drops the icon; `before` runs first (e.g. resolving the popup
  *  the link sits in -- one modal at a time). Plain text for a remote client. */
