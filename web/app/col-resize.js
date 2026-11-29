@@ -4,6 +4,7 @@
 // the applySizes callback.
 
 import { loadJson, saveJson } from "./storage.js";
+import { endOnGripLeave } from "./wb-utils.js";
 
 const DRAG_LINE_CLASS = "col-drag-line";
 
@@ -76,7 +77,7 @@ export function attachColumnResize({
         startDrag(eDown.clientX);
       }
 
-      function onMove(e) {
+      function track(e) {
         if (!dragging) {
           if (Math.abs(e.clientX - startX) < TOUCH_DRAG_SLOP_PX) return;
           startDrag(e.clientX);
@@ -100,14 +101,16 @@ export function attachColumnResize({
         document.removeEventListener("pointerup", onUp);
         document.removeEventListener("pointercancel", onUp);
         if (!dragging) return;
-        // A real drag's trailing click must not be forwarded as a tap.
-        justDragged = e.type === "pointerup";
+        // A real drag's trailing click must not be forwarded as a tap; one
+        // ended by leaving the grip clicks it when released back over it.
+        justDragged = e.type !== "pointercancel";
         grip.classList.remove("dragging");
         rightLine.remove();
         leftLine.remove();
         if (storageKey) saveJson(storageKey, sizes.slice(0, persistArity));
         if (onSave) onSave(sizes.slice(0, persistArity));
       }
+      const onMove = endOnGripLeave(grip, false, track, onUp);
       grip.addEventListener("pointermove", onMove);
       grip.addEventListener("pointerup", onUp);
       grip.addEventListener("pointercancel", onUp);

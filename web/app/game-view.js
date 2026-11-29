@@ -16,7 +16,7 @@ import { PLAYER_NAME_DEFAULT } from "./settings-dialog.js";
 import { APP_EVT } from "./app-events.js";
 import { KIND } from "./game-events.js";
 import { BEST_RANK, RESULT, SIDE, FEN_STM, fenSide, firstSanMove, stmSide, uciSquares } from "./chess-consts.js";
-import { fmtClock, fmtCount, fmtMoveNo, fmtScore, markSelectable, rafCoalesce } from "./wb-utils.js";
+import { endOnGripLeave, fmtClock, fmtCount, fmtMoveNo, fmtScore, markSelectable, rafCoalesce } from "./wb-utils.js";
 import { STORAGE_KEY } from "./storage-keys.js";
 import { EVAL_GAUGE_HTML, setEvalGauge, setEvalGaugeFlipped } from "./eval-gauge.js";
 import { loadRaw, saveRaw } from "./storage.js";
@@ -425,7 +425,7 @@ function ensureRailGrip(ctx, railDock) {
     grip.classList.add("dragging");
     const lift0 = ctx.railBandLift;
     const y0 = eDown.clientY;
-    const onMove = (e) => {
+    const track = (e) => {
       railLift = Math.max(ctx.railMinLift, Math.min(lift0 - (e.clientY - y0), ctx.railMaxLift));
       if (ctx.railGeom) positionSideRail(ctx, ctx.railGeom);
     };
@@ -436,6 +436,7 @@ function ensureRailGrip(ctx, railDock) {
       grip.removeEventListener(EVENT_POINTERCANCEL, onUp);
       saveRaw(STORAGE_KEY.PLAY_RAIL_LIFT, String(Math.round(railLift)));
     };
+    const onMove = endOnGripLeave(grip, true, track, onUp);
     grip.addEventListener(EVENT_POINTERMOVE, onMove);
     grip.addEventListener(EVENT_POINTERUP, onUp);
     grip.addEventListener(EVENT_POINTERCANCEL, onUp);

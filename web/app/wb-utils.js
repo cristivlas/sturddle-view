@@ -67,6 +67,21 @@ export function rafCoalesce(fn) {
   return schedule;
 }
 
+// Wraps a grip drag's onMove: leaving the grip's span across the drag axis
+// (as at pointerdown) ends the drag as a release would: onEnd(e) must unhook
+// the returned handler. Dropping capture lets the cursor follow the pointer.
+export function endOnGripLeave(grip, alongY, onMove, onEnd) {
+  const r = grip.getBoundingClientRect();
+  return (e) => {
+    const off = alongY
+      ? e.clientX < r.left || e.clientX > r.right
+      : e.clientY < r.top || e.clientY > r.bottom;
+    if (!off) { onMove(e); return; }
+    onEnd(e);
+    grip.releasePointerCapture(e.pointerId);
+  };
+}
+
 // Layout-managed window (WinBox's own class: no shadow); CSS also squares it
 // and, where bordered (Studio), keeps only its right/bottom seam borders.
 export const WB_NO_SHADOW_CLASS = "no-shadow";

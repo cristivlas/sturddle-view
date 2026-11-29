@@ -18,7 +18,7 @@ import { ACTIVATE_KEYS } from "./keys.js";
 import { knownEndTime, resolveEndTime } from "./tournament-end-time.js";
 import { formatStamp, STAMP_LABEL } from "./tournament-format.js";
 import { copyToClipboard, reportError, toast } from "./dialogs.js";
-import { debounce, escapeHtml, flashWindow, markSelectable, rafCoalesce, roveTabStop, setStartTab, suppressModifierClickSelect, syncRovingTabStop, WB_EDGE_RIGHT_CLASS, WB_NO_SHADOW_CLASS, wireArrowKeyNav, wireSpanButton } from "./wb-utils.js";
+import { debounce, endOnGripLeave, escapeHtml, flashWindow, markSelectable, rafCoalesce, roveTabStop, setStartTab, suppressModifierClickSelect, syncRovingTabStop, WB_EDGE_RIGHT_CLASS, WB_NO_SHADOW_CLASS, wireArrowKeyNav, wireSpanButton } from "./wb-utils.js";
 import { createMultiSelect, selectionTargets } from "./multi-select.js";
 import { crashErrorLine, CRASH_TOAST_DURATION_MS, EVT, EVT_PREFIX, KIND, STATUS, STATUS_RANK, TOURNAMENTS_ENDPOINT } from "./tournament-events.js";
 import { emptyStateNodes, fastchessMissing, removeSelected, ribbonHtml, setStartVerb, tournamentActions, watchTournamentSettings } from "./tournaments.js";
@@ -225,7 +225,7 @@ function attachSplitter(grip, a, b, axis, persistKey, snap = null) {
     const p0 = vert ? eDown.clientY : eDown.clientX;
     const a0 = vert ? aRect.height : aRect.width;
     const setA = splitSetter(a, b, axis);
-    const onMove = (e) => setA(a0 + (vert ? e.clientY : e.clientX) - p0);
+    const track = (e) => setA(a0 + (vert ? e.clientY : e.clientX) - p0);
     const onUp = () => {
       grip.classList.remove(DRAGGING_CLASS);
       grip.removeEventListener("pointermove", onMove);
@@ -236,6 +236,7 @@ function attachSplitter(grip, a, b, axis, persistKey, snap = null) {
       if (snapped != null) setA(snapped);
       persistSplit(persistKey, a, b);
     };
+    const onMove = endOnGripLeave(grip, vert, track, onUp);
     grip.addEventListener("pointermove", onMove);
     grip.addEventListener("pointerup", onUp);
     grip.addEventListener("pointercancel", onUp);

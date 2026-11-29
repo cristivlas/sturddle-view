@@ -42,6 +42,7 @@ import {
   addTitleControl,
   AUTOSCROLL_SLACK_LINE_PX,
   DOCK_LABEL,
+  endOnGripLeave,
   flashElement,
   flashWindow,
   headerBottomPx,
@@ -459,7 +460,7 @@ function attachGripDrag(grip, topInst, botInst) {
     const y0 = eDown.clientY;
     let pendingCollapse = null; // "top" | "bottom" | null
 
-    const onMove = (e) => {
+    const track = (e) => {
       const dy = e.clientY - y0;
       // Grip y movement maps 1:1 onto top-slot pixels; bottom absorbs
       // the inverse. Clamp to [0, pxRange] so flex-grow stays
@@ -490,6 +491,7 @@ function attachGripDrag(grip, topInst, botInst) {
       persistGrow(topInst.dockedKey, parseFloat(topSlot.style.flexGrow));
       persistGrow(botInst.dockedKey, parseFloat(botSlot.style.flexGrow));
     };
+    const onMove = endOnGripLeave(grip, true, track, onUp);
 
     grip.addEventListener("pointermove", onMove);
     grip.addEventListener("pointerup", onUp);
