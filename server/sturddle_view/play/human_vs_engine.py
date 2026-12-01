@@ -87,6 +87,7 @@ from .difficulty import (
     mover_cp,
 )
 from .engine_analysis import (
+    RunClock,
     eval_pov_mode,
     global_engine_defaults,
     log_spawn_failure,
@@ -148,6 +149,7 @@ _TERMINATION_KEY = "termination"
 _TURN_KEY = "turn"
 _ANALYZING_KEY = "analyzing"
 _AI_ANALYSIS_KEY = "ai_analysis"
+_ENGINE_ANALYSIS_ELAPSED_KEY = "engine_analysis_elapsed_ms"
 _VIEW_HASH_KEY = "view_hash"
 _VIEW_SUMMARY_KEY = "view_summary"
 _IN_PROGRESS_KEY = "in_progress"
@@ -473,6 +475,8 @@ class HumanVsEngine:
         self._think_gen: int = 0  # search generation; bumped on cancel
         self._tick_task: asyncio.Task | None = None
         self._analysis_task: asyncio.Task | None = None
+        # engine-only run time; read only while ANALYZING (AI turns time themselves)
+        self._analysis_clock = RunClock()
         # Most recent engine_info payload per MultiPV rank published during
         # analysis. Kept so /game/sync can re-emit them after a client
         # remount (e.g. user navigated away and back); without this the
@@ -594,6 +598,12 @@ class HumanVsEngine:
     @property
     def ai_analysis(self) -> bool:
         return self._analysis_mode and self._analysis_ai
+
+    def _engine_analysis_elapsed_ms(self) -> int | None:
+        """ms into the engine-only analysis run; None outside one."""
+        if not self._analysis_mode or self._analysis_ai:
+            return None
+        return self._analysis_clock.elapsed_ms()
 
     @property
     def game_id(self) -> str | None:
@@ -1262,6 +1272,8 @@ class HumanVsEngine:
             self._pre_analysis_mode = self._mode
             self._mode = Mode.ANALYZING
             ai = self._analysis_ai = bool(getattr(self._settings, AI_ENABLED_KEY, False))
+            if not ai:
+                self._analysis_clock.start()
             # Snapshot game_id + board under the lock so the task doesn't
             # need to re-acquire it for setup (avoids a deadlock window
             # against operations that hold the lock while cancelling us).
@@ -2713,6 +2725,7 @@ class HumanVsEngine:
                 },
                 _ANALYZING_KEY: self._analysis_mode,
                 _AI_ANALYSIS_KEY: self.ai_analysis,
+                _ENGINE_ANALYSIS_ELAPSED_KEY: self._engine_analysis_elapsed_ms(),
                 _IN_PROGRESS_KEY: self._in_progress,
                 "editing": self._editing,
                 "view": view_payload,

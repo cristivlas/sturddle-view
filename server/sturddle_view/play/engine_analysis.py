@@ -1,14 +1,15 @@
-"""Shared analysis-engine spawn helpers.
+"""Shared analysis helpers: engine spawn config and the run clock.
 
 Both the live engine analysis path (HVE._run_analysis) and the AI agent
 analysis tool need a throwaway engine configured with the *same*
 settings-driven options (Threads, Hash, SyzygyPath, plus the analysis-
 specific Threads override). This module owns that config so neither
-caller drifts.
+caller drifts. RunClock times both kinds of run for the Analysis panel.
 """
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Awaitable, Callable
 
 import chess
@@ -125,3 +126,22 @@ async def spawn_analysis_engine(
         overrides=analysis_overrides(settings),
         global_defaults=global_engine_defaults(settings),
     )
+
+
+class RunClock:
+    """monotonic start/stop clock."""
+
+    def __init__(self) -> None:
+        self._started: float | None = None
+
+    def start(self) -> None:
+        self._started = time.monotonic()
+
+    def stop(self) -> None:
+        self._started = None
+
+    def elapsed_ms(self) -> int | None:
+        """ms since start(); None before start() or after stop()."""
+        if self._started is None:
+            return None
+        return round((time.monotonic() - self._started) * 1000)

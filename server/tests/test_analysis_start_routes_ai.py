@@ -9,6 +9,7 @@ engine task does not (see test_start_analysis_ai_gate).
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import chess
@@ -19,8 +20,14 @@ from sturddle_view.api._ai_kick import _on_turn_done
 from sturddle_view.app import create_app
 from sturddle_view.config import Settings
 from sturddle_view.engines import EngineRegistry
+from sturddle_view.play import engine_analysis
 from sturddle_view.play.chess_clock import ChessClock, TimeControl
-from sturddle_view.play.human_vs_engine import _AI_ANALYSIS_KEY, HumanVsEngine, ViewModeParams
+from sturddle_view.play.human_vs_engine import (
+    _AI_ANALYSIS_KEY,
+    _ENGINE_ANALYSIS_ELAPSED_KEY,
+    HumanVsEngine,
+    ViewModeParams,
+)
 from sturddle_view.play.mode import Mode
 from .conftest import REGISTRY_FILE
 
@@ -122,7 +129,27 @@ async def test_ai_session_stays_ai_after_ai_setting_flip(tmp_path):
         await hve.start_analysis()
         app.state.settings.ai_enabled = False
 
-        assert hve._board_event().payload[_AI_ANALYSIS_KEY] is True
+        payload = hve._board_event().payload
+        assert payload[_AI_ANALYSIS_KEY] is True
+        # an AI turn's time rides the replay, not the board
+        assert payload[_ENGINE_ANALYSIS_ELAPSED_KEY] is None
+
+
+@pytest.mark.asyncio
+async def test_engine_session_board_carries_elapsed(tmp_path, monkeypatch):
+    # a remounted client resumes the panel timer from this, not from 0
+    clock = [100.0]
+    monkeypatch.setattr(engine_analysis, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    app, client = _build_client(tmp_path, ai_enabled=False)
+    with client:
+        hve = _install_hve(app, engine_path=str(tmp_path / "engine"))
+        await hve.pause()
+        await hve.start_analysis()
+        clock[0] = 102.5
+        assert hve._board_event().payload[_ENGINE_ANALYSIS_ELAPSED_KEY] == 2500
+
+        await hve.stop_analysis()
+        assert hve._board_event().payload[_ENGINE_ANALYSIS_ELAPSED_KEY] is None
 
 
 @pytest.mark.asyncio

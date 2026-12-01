@@ -38,7 +38,6 @@ import {
   markAiDone,
   setAiUsage,
   setAiStatus,
-  startAiElapsed,
   setAiTitle,
   setOnUserCloseAi,
   setOnReanalyzeAi,
@@ -607,9 +606,8 @@ async function rehydrateAiPanel(ai, aiCtx, { adopt = false } = {}) {
     // opens busy: resetAi shows the spinner.
     if (adopt || events.length > 0 || r?.running === true) {
       openAi();
-      resetAi();
-      // Turn in flight: resume the timer from the server's clock.
-      if (Number.isFinite(r?.elapsed_ms)) startAiElapsed(r.elapsed_ms);
+      // A turn in flight resumes from the server's clock (null between turns -> 0).
+      resetAi(r?.elapsed_ms ?? 0);
       for (const evt of events) dispatchAiEventOrdered(ai, aiCtx, evt);
       replayedThrough = ai.maxSeq;
     }
@@ -1862,8 +1860,8 @@ async function resolveAnalysisEngineName(state) {
 
 // Engine-only stand-in panel. Its Search Lines link opens or reveals the
 // table, never hides it (unlike the toast's toggle).
-function openEngineOnlyPanel(state) {
-  openAiEngineOnly(() => revealPvTableWindow(state.ctx.events));
+function openEngineOnlyPanel(state, elapsedMs) {
+  openAiEngineOnly(() => revealPvTableWindow(state.ctx.events), elapsedMs);
 }
 
 async function startAnalysisFromUiImpl(state) {
@@ -2227,9 +2225,12 @@ function handleBusEvent(state, ai, aiCtx, evt) {
             showAnalysisToastImpl(state);
           }
           // Engine-only session without its stand-in: a remount, a start
-          // elsewhere, or one here on a stale AI setting. Phones skip the
-          // stand-in, so there it only drops an open panel.
-          if (!state.aiSession && (isMobileLayout() ? isAiOpen() : !isAiEngineOnly())) openEngineOnlyPanel(state);
+          // elsewhere, or one here on a stale AI setting. The timer resumes
+          // from the server's clock. Phones skip the stand-in, so there it
+          // only drops an open panel.
+          if (!state.aiSession && (isMobileLayout() ? isAiOpen() : !isAiEngineOnly())) {
+            openEngineOnlyPanel(state, evt.payload.engine_analysis_elapsed_ms ?? 0);
+          }
         }
       }
       // Title the UCI Log with the engine whose traffic it shows. The

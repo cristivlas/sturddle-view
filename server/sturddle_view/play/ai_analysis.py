@@ -99,6 +99,7 @@ from ..llm.tools import (
     tool_error,
 )
 from ..openings import Opening, find_opening_names
+from .engine_analysis import RunClock
 from .tools_engine import (
     AIM_HORIZON,
     AIM_KEY,
@@ -1342,9 +1343,9 @@ class AIAnalysisCoordinator:
         # Monotonic per-turn sequence stamped on each emitted event;
         # the client uses it to dedupe replay vs live events.
         self._seq = 0
-        # monotonic() at run() start; None outside a turn. Feeds the panel's
-        # elapsed timer (done payload, replay of an in-flight turn).
-        self._turn_started: float | None = None
+        # Runs from run() start to turn end. Feeds the panel's elapsed timer
+        # (done payload, replay of an in-flight turn).
+        self._turn_clock = RunClock()
 
     async def run(
         self,
@@ -1405,7 +1406,7 @@ class AIAnalysisCoordinator:
             self._seq = 0
             self._replay_buffer = []
             self._turn_usage = None
-            self._turn_started = time.monotonic()
+            self._turn_clock.start()
             # New turn -> the live position has moved; stale searches must
             # not satisfy this turn's requests.
             if self._search_cache is not None:
@@ -1541,7 +1542,7 @@ class AIAnalysisCoordinator:
                     self._task = None
                     self._cancel_token = None
                     self._active_provider = None
-                    self._turn_started = None
+                    self._turn_clock.stop()
                     self._turn_context = ""
                     self._opening_turn = False
                     self._turn_book_move = None
@@ -2561,9 +2562,7 @@ class AIAnalysisCoordinator:
 
     def turn_elapsed_ms(self) -> int | None:
         """Milliseconds since the current turn's run() began; None outside one."""
-        if self._turn_started is None:
-            return None
-        return round((time.monotonic() - self._turn_started) * 1000)
+        return self._turn_clock.elapsed_ms()
 
     def turn_running(self) -> bool:
         """True while a turn is in flight, events emitted or not -- from the

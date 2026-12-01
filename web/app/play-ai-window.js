@@ -643,14 +643,14 @@ let verdictEl = null;
 // Engine-only stand-in body, spinner on until Stop; resetAi() clears it.
 // Phones skip it (inline below the board, it costs scarce height), but
 // still drop a prior AI run's panel. showLines opens or reveals Search Lines.
-export function openAiEngineOnly(showLines) {
+export function openAiEngineOnly(showLines, elapsedMs) {
   if (isMobileLayout()) {
     if (inst.mounted) inst.close();
     return;
   }
   setAiTitle("");
   openAi();
-  resetAi();
+  resetAi(elapsedMs);
   setAiStatus(AI_STATE.ENGINE);
   const note = document.createElement("p");
   note.className = ENGINE_ONLY_CLASS;
@@ -715,9 +715,9 @@ function tickElapsed() {
   renderElapsed(performance.now() - elapsedAnchor);
 }
 
-// (Re)start the timer at `elapsedMs` -- 0 for a fresh turn, the server's
+// (Re)start the timer at `elapsedMs` -- 0 for a fresh run, the server's
 // figure when rehydrating one already in flight.
-export function startAiElapsed(elapsedMs = 0) {
+function startAiElapsed(elapsedMs) {
   stopElapsedTimer();
   elapsedAnchor = performance.now() - elapsedMs;
   tickElapsed();
@@ -732,12 +732,12 @@ function freezeAiElapsed(totalMs) {
   else if (live) renderElapsed(performance.now() - elapsedAnchor);
 }
 
-export function resetAi() {
+export function resetAi(elapsedMs = 0) {
   if (!inst.body) return;
   inst.body._rounds.textContent = "";
   inst.body._terminal.textContent = "";
   inst.body._statusTokens.textContent = "";
-  startAiElapsed();
+  startAiElapsed(elapsedMs);
   inst.body._roundPanels.clear();
   inst.body._toolCallNodes.clear();
   inst.body._runningRows.length = 0;
