@@ -11,7 +11,7 @@ import pytest
 
 from sturddle_view.events import EventBus
 from sturddle_view.llm import CannedProvider, ProviderChunk
-from sturddle_view.play import ai_analysis
+from sturddle_view.play import engine_analysis
 from sturddle_view.play.ai_analysis import AIAnalysisCoordinator
 
 T0 = 100.0
@@ -30,7 +30,7 @@ class _Hanging(CannedProvider):
 @pytest.mark.asyncio
 async def test_elapsed_tracks_turn_and_rides_done(monkeypatch):
     clock = [T0]
-    monkeypatch.setattr(ai_analysis, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(engine_analysis, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     bus = EventBus()
     queue = await bus.subscribe()
     coord = AIAnalysisCoordinator(bus, _Hanging())
