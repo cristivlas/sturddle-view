@@ -382,7 +382,7 @@ def test_render_additive_margin_then_phase_then_structure():
         COACH_MODE, chess.WHITE,
     )
     assert line.startswith(PLAYBOOK_LEAD)
-    assert "you are clearly worse;" in line
+    assert "you are worse;" in line
     margin_at = line.index(_frag(AXIS_MARGIN, MARGIN_WORSE))
     phase_at = line.index(_frag(AXIS_PHASE, PHASE_MIDDLEGAME))
     structure_at = line.index(_frag(AXIS_STRUCTURE, STRUCTURE_OPEN))
@@ -528,7 +528,7 @@ def test_lost_note_is_coach_only_and_not_in_opening():
 
 def test_render_commentator_names_side_to_move():
     line = render_playbook(_situation(margin=MARGIN_BETTER), COMMENTATOR_MODE, chess.BLACK)
-    assert "Black is clearly better;" in line
+    assert "Black is better;" in line
     assert "you" not in line.split(";")[0]
 
 
@@ -537,7 +537,7 @@ def test_render_material_source_is_hedged():
         _situation(margin=MARGIN_WINNING, margin_source=SOURCE_MATERIAL),
         COMMENTATOR_MODE, chess.WHITE,
     )
-    assert "White is winning by material;" in line
+    assert "White is much better by material;" in line
 
 
 def test_render_caps_fragment_count(monkeypatch):

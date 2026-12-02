@@ -42,15 +42,15 @@ _BANDS = (
 
 MARGIN_WORDS = {
     MARGIN_LOST: "lost",
-    MARGIN_HOPELESS: "lost",
-    MARGIN_LOSING: "losing",
-    MARGIN_WORSE: "clearly worse",
+    MARGIN_HOPELESS: "losing",
+    MARGIN_LOSING: "much worse",
+    MARGIN_WORSE: "worse",
     MARGIN_SLIGHTLY_WORSE: "slightly worse",
     MARGIN_SLIGHTLY_BETTER: "slightly better",
-    MARGIN_BETTER: "clearly better",
-    MARGIN_WINNING: "winning",
-    MARGIN_DECISIVE: "completely winning",
-    MARGIN_CRUSHING: "completely winning",
+    MARGIN_BETTER: "better",
+    MARGIN_WINNING: "much better",
+    MARGIN_DECISIVE: "winning",
+    MARGIN_CRUSHING: "winning",
 }
 _EVEN_STANDING = "the position is about equal"
 YOU = "you"
