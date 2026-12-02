@@ -5,7 +5,7 @@ import chess
 import chess.engine
 import pytest
 
-from sturddle_view.chess.engine_info import INFO_POV, parse_info_tokens, serialize_info
+from sturddle_view.chess.engine_info import INFO_POV, INFO_VERDICT, parse_info_tokens, serialize_info
 from sturddle_view.chess.results import SIDE_BLACK, SIDE_WHITE
 
 
@@ -62,7 +62,7 @@ def test_both_paths_produce_same_keys_for_score_and_depth():
         board=None, pov=chess.WHITE,
     )
     raw = parse_info_tokens("depth 8 score cp 15")
-    assert typed.keys() - {INFO_POV} == raw.keys()
+    assert typed.keys() - {INFO_POV, INFO_VERDICT} == raw.keys()
     assert typed["score"] == raw["score"] == {"cp": 15}
 
 

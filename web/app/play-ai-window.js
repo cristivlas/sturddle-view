@@ -19,9 +19,7 @@ import {
   isPinnedToBottom,
   markSelectable,
   scrollToBottom,
-  sidePovScore,
 } from "./wb-utils.js";
-import { SIDE, SIDE_LABEL } from "./chess-consts.js";
 import { MIDDOT_SEP } from "./text-utils.js";
 import { isRemote } from "./role.js";
 import { STORAGE_KEY } from "./storage-keys.js";
@@ -626,11 +624,6 @@ const ENGINE_ONLY_MID = " for moves. For AI commentary, switch providers in ";
 // The window's right-click entry: it opens a dialog.
 const SETTINGS_MENU_LABEL = "Settings...";
 const ENGINE_ONLY_CLASS = "play-ai-engine-only";
-// Verdict bands (cp, White's POV); mirror the server's playbook
-// SV_AI_PLAYBOOK_EDGE_CP / SV_AI_PLAYBOOK_DECISIVE_CP defaults.
-const VERDICT_EDGE_CP = 100;
-const VERDICT_DECISIVE_CP = 300;
-const VERDICT_EQUAL = "The position is equal.";
 const VERDICT_SEP = "\n\n";
 
 function openAiSettings() {
@@ -666,21 +659,10 @@ export function isAiEngineOnly() {
   return inst.mounted && !!verdictEl;
 }
 
-// Mate 0 (side to move mated) gets no verdict.
-function verdictText({ mate, cp }) {
-  const leader = SIDE_LABEL[(mate || cp) > 0 ? SIDE.WHITE : SIDE.BLACK];
-  if (mate) return `${leader} mates in ${Math.abs(mate)}.`;
-  if (cp == null) return "";
-  const margin = Math.abs(cp);
-  if (margin < VERDICT_EDGE_CP) return VERDICT_EQUAL;
-  return `${leader} is ${margin < VERDICT_DECISIVE_CP ? "slightly" : "clearly"} better.`;
-}
-
-// Engine-only stand-in verdict from the best line's score; null clears it.
-export function setEngineVerdict(score, pov = SIDE.WHITE) {
+// Engine-only stand-in verdict, the server's line for the best score; null clears it.
+export function setEngineVerdict(text) {
   if (!isAiEngineOnly()) return;
-  const text = score ? verdictText(sidePovScore(score, pov === SIDE.WHITE)) : "";
-  verdictEl.textContent = text && text + VERDICT_SEP;
+  verdictEl.textContent = text ? text + VERDICT_SEP : "";
 }
 
 // The actual scroller is the inner .play-ai-scroll wrapper; the

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import chess
 
-from ..chess.results import SIDE_BLACK, SIDE_WHITE
+from ..chess.margins import SIDE_WORDS, YOU, standing
 from ..env_utils import env_int
 from ..play.playbook import Situation
 from ..play.playbook_catalog import (
@@ -29,13 +29,8 @@ from ..play.playbook_tags import (
     AXIS_STRUCTURE,
     BASE_MARGIN,
     BEHIND_MARGINS,
-    MARGIN_BETTER,
     MARGIN_CRUSHING,
-    MARGIN_EVEN,
-    MARGIN_LOSING,
     MARGIN_LOST,
-    MARGIN_WINNING,
-    MARGIN_WORSE,
     PHASE_ENDGAME,
     PHASE_OPENING,
     SOURCE_MATERIAL,
@@ -47,28 +42,15 @@ from .prompts import COACH_MODE, PLAYBOOK_LEAD, PromptMode
 _DEFAULT_MAX_FRAGMENTS = 3
 MAX_FRAGMENTS = env_int("SV_AI_PLAYBOOK_MAX_FRAGMENTS", _DEFAULT_MAX_FRAGMENTS)
 
-_MARGIN_WORDS = {
-    MARGIN_LOST: "lost",
-    MARGIN_LOSING: "clearly worse",
-    MARGIN_WORSE: "slightly worse",
-    MARGIN_EVEN: "level",
-    MARGIN_BETTER: "slightly better",
-    MARGIN_WINNING: "clearly better",
-    MARGIN_CRUSHING: "winning outright",
-}
 _BY_MATERIAL = " by material"
-_YOU = "you"
 
 _MOVES_JOIN = ", "
 _NOTE_SEP = " "
-_SIDE_WORDS = {chess.WHITE: SIDE_WHITE.capitalize(), chess.BLACK: SIDE_BLACK.capitalize()}
 
 
 def _standing(situation: Situation, subject: str) -> str:
-    """'you are slightly better by material' / 'White is level'."""
-    verb = "are" if subject == _YOU else "is"
     source = _BY_MATERIAL if situation.margin_source == SOURCE_MATERIAL else ""
-    return f"{subject} {verb} {_MARGIN_WORDS[situation.margin]}{source}"
+    return f"{standing(situation.margin, subject)}{source}"
 
 
 def _specific(situation: Situation, catalog: Catalog, skip: str | None = None) -> list[str]:
@@ -165,7 +147,7 @@ def render_playbook(
     the process catalog."""
     if catalog is None:
         catalog = default_catalog()
-    subject = _YOU if mode == COACH_MODE else _SIDE_WORDS[side_to_move]
+    subject = YOU if mode == COACH_MODE else SIDE_WORDS[side_to_move]
     body = _NOTE_SEP.join(_fragments(situation, mode, catalog))
     notes = [note for note in [_repeat_note(situation, catalog)] if note]
     notes += _sacrifice_notes(situation, catalog)

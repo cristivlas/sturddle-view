@@ -10,6 +10,7 @@ Both return the same dict shape:
     {depth, seldepth, time, nodes, nps, hashfull, tbhits, multipv,
      score: {cp|mate: int} | absent,
      pov: "white"|"black" | absent,
+     verdict: str | absent,
      pv_uci: [str, ...] | absent,
      pv: [str] | absent,
      fen: str | absent}
@@ -17,7 +18,8 @@ Keys are absent when the source lacks them. ``pv`` (single-element SAN list)
 and ``fen`` (the searched position) are only present when a board is supplied
 to ``serialize_info``; tournament has no board context, so its output carries
 ``pv_uci`` only. ``pov`` (the
-side ``score`` is from) is ``serialize_info``-only, present with ``score``.
+side ``score`` is from) and ``verdict`` (the one-line standing) are
+``serialize_info``-only, present with ``score``.
 """
 from __future__ import annotations
 
@@ -26,10 +28,12 @@ from typing import Any
 import chess
 import chess.engine
 
+from .margins import verdict
 from .results import SIDE_BLACK, SIDE_WHITE
 from .score import SCORE_CP, SCORE_MATE
 
 INFO_POV = "pov"
+INFO_VERDICT = "verdict"
 # The searched position: the client paints an info only on the board it
 # was searched for (AI tools search positions off the live board).
 INFO_FEN = "fen"
@@ -56,6 +60,7 @@ def serialize_info(
         else:
             out["score"] = {SCORE_CP: side.score()}
         out[INFO_POV] = SIDE_WHITE if pov == chess.WHITE else SIDE_BLACK
+        out[INFO_VERDICT] = verdict(out["score"], pov)
     pv = info.get("pv")
     if pv:
         uci = [m.uci() for m in pv]
