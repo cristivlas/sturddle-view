@@ -160,9 +160,11 @@ source; check the file when a precise value matters.
 | `SV_AI_PLAY_OUT_MARGIN` | `50` | `play_out`: a step fails when the mover's eval drops by more than this (cp); `test_aim`: a reply more than this below the opponent's best is unsound, and the aim is refuted when its best attempt trails the line by more. Wider than the dominance margin, which sits inside depth-to-depth noise. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_AIM_HORIZON` | `3` | `test_aim`: moves of the tested side read off the free line, the aim forced at each where it is legal. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_VERIFIER_MAX_REPLIES` | `2` | `test_aim`: opponent replies one `delegate` may test. | `server/sturddle_view/play/tools_engine.py` |
-| `SV_AI_PLAYBOOK_EDGE_CP` | `100` | Playbook margin bucket: `better`/`worse` at this many cp (our POV). | `server/sturddle_view/play/playbook.py` |
-| `SV_AI_PLAYBOOK_DECISIVE_CP` | `300` | Playbook margin bucket: `winning`/`losing`. | `server/sturddle_view/play/playbook.py` |
-| `SV_AI_PLAYBOOK_RESIGN_CP` | `900` | Playbook margin bucket: `crushing`/`lost`; mate scores map here. | `server/sturddle_view/play/playbook.py` |
+| `SV_MARGIN_SLIGHT_CP` | `30` | Margin band (playbook and analysis verdict): `slightly_better`/`slightly_worse` at this many cp (our POV). | `server/sturddle_view/chess/margins.py` |
+| `SV_MARGIN_CLEAR_CP` | `70` | Margin band: `better`/`worse`. | `server/sturddle_view/chess/margins.py` |
+| `SV_MARGIN_WINNING_CP` | `150` | Margin band: `winning`/`losing` (much better / much worse). | `server/sturddle_view/chess/margins.py` |
+| `SV_MARGIN_DECISIVE_CP` | `300` | Margin band: `decisive`/`hopeless` (winning / losing). | `server/sturddle_view/chess/margins.py` |
+| `SV_MARGIN_RESIGN_CP` | `900` | Margin band: `crushing`/`lost`, the playbook's convert / resign notes; mate scores map here. | `server/sturddle_view/chess/margins.py` |
 | `SV_AI_PLAYBOOK_OPENING_MIN_PAWNS` | `13` | Playbook phase: pawns on board at or above this -> `opening`. | `server/sturddle_view/play/playbook.py` |
 | `SV_AI_PLAYBOOK_MIDDLEGAME_MIN_PAWNS` | `9` | Playbook phase: lower pawn bound of `middlegame`. | `server/sturddle_view/play/playbook.py` |
 | `SV_AI_PLAYBOOK_LATE_MIN_PAWNS` | `5` | Playbook phase: lower pawn bound of `late`; fewer -> `endgame`. | `server/sturddle_view/play/playbook.py` |

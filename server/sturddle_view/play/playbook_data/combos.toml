@@ -45,13 +45,13 @@ text = "behind in the endgame: king activity and counterplay; seek the drawing f
 id = "combo.worse_opening"
 kind = "combo"
 when = { margin = "worse", phase = "opening" }
-text = "slightly worse in the opening: finish development first, no pawn grabs; castle and consolidate."
+text = "worse in the opening: finish development first, no pawn grabs; castle and consolidate."
 
 [[entry]]
 id = "combo.better_opening"
 kind = "combo"
 when = { margin = "better", phase = "opening" }
-text = "slightly better in the opening: keep developing, do not cash in early; punish the lag later."
+text = "better in the opening: keep developing, do not cash in early; punish the lag later."
 
 [[entry]]
 id = "combo.winning_opposite"

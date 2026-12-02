@@ -918,7 +918,7 @@ function applyEngineInfo(ctx, evt) {
   if (evt.payload.score) {
     setEvalGauge(ctx.evalGauge, evt.payload.score,
       { pov: evt.payload.pov, whiteToMove: isWhiteToMove(ctx) });
-    ctx.onBestScore?.(evt.payload.score, evt.payload.pov);
+    ctx.onVerdict?.(evt.payload.verdict);
   }
   if (ctx.engineNodes && evt.payload.nodes != null) {
     ctx.engineNodes.textContent = fmtCount(evt.payload.nodes);
@@ -954,7 +954,7 @@ function applyEvent(ctx, evt) {
     case KIND.ENGINE_SEARCH_START:
       if (ctx.showEngineInfo) {
         clearEngineInfoFields(ctx);
-        ctx.onBestScore?.(null);
+        ctx.onVerdict?.(null);
         // A new search on the same position (AI tool calls) must not keep
         // the previous search's lines on the board.
         ctx.board.clearAnalysisArrows();
@@ -1329,9 +1329,9 @@ export function mountGameView(container, opts = {}) {
     fetchLineOpenings = null,
     // (san) => void: the best line's first move, each time its arrow is drawn.
     onBestMove = null,
-    // (score, pov) => void: the best line's score, each time the gauge
-    // updates; null when a new search starts.
-    onBestScore = null,
+    // (verdict) => void: the server's one-line standing for the best line,
+    // each time the gauge updates; null when a new search starts.
+    onVerdict = null,
   } = opts;
   const showClocks = show.clocks !== false;
   const showMoves = show.moves !== false;
@@ -1351,7 +1351,7 @@ export function mountGameView(container, opts = {}) {
   const ready = new Promise((r) => { resolveReady = r; });
 
   const ctx = {
-    onMoveJump, onPlayMoveClick, forkInfoFn, onForkClick, fetchLineOpenings, onBestMove, onBestScore,
+    onMoveJump, onPlayMoveClick, forkInfoFn, onForkClick, fetchLineOpenings, onBestMove, onVerdict,
     interactive, showClocks, showMoves, showEngineInfo,
     ready, resolveReady,
 

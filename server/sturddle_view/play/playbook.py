@@ -14,17 +14,11 @@ from dataclasses import dataclass
 
 import chess
 
+from ..chess.margins import RESIGN_CP, margin_tag
 from ..chess.score import SCORE_CP, SCORE_MATE
 from ..env_utils import env_int
 from .matchers import REGISTRY, Match, MatchContext, Matcher
 from .playbook_tags import (
-    MARGIN_BETTER,
-    MARGIN_CRUSHING,
-    MARGIN_EVEN,
-    MARGIN_LOSING,
-    MARGIN_LOST,
-    MARGIN_WINNING,
-    MARGIN_WORSE,
     PHASE_ENDGAME,
     PHASE_LATE,
     PHASE_MIDDLEGAME,
@@ -34,14 +28,6 @@ from .playbook_tags import (
 )
 from .sacrifices import PIECE_VALUES_CP, sacrifice_moves
 
-
-# Margin buckets, centipawns from our side's point of view.
-_DEFAULT_EDGE_CP = 100
-_DEFAULT_DECISIVE_CP = 300
-_DEFAULT_RESIGN_CP = 900
-EDGE_CP = env_int("SV_AI_PLAYBOOK_EDGE_CP", _DEFAULT_EDGE_CP)
-DECISIVE_CP = env_int("SV_AI_PLAYBOOK_DECISIVE_CP", _DEFAULT_DECISIVE_CP)
-RESIGN_CP = env_int("SV_AI_PLAYBOOK_RESIGN_CP", _DEFAULT_RESIGN_CP)
 
 # Phase by pawn count, buckets of 4 (as in the engine): the lower pawn
 # count that still counts as the bucket.
@@ -96,22 +82,6 @@ def _score_cp_white(score: dict | None) -> int | None:
     return cp if isinstance(cp, int) else None
 
 
-def _margin_tag(cp_ours: int) -> str:
-    if cp_ours <= -RESIGN_CP:
-        return MARGIN_LOST
-    if cp_ours <= -DECISIVE_CP:
-        return MARGIN_LOSING
-    if cp_ours <= -EDGE_CP:
-        return MARGIN_WORSE
-    if cp_ours >= RESIGN_CP:
-        return MARGIN_CRUSHING
-    if cp_ours >= DECISIVE_CP:
-        return MARGIN_WINNING
-    if cp_ours >= EDGE_CP:
-        return MARGIN_BETTER
-    return MARGIN_EVEN
-
-
 def phase_tag(board: chess.Board) -> str:
     pawns = len(board.pieces(chess.PAWN, chess.WHITE)) + len(board.pieces(chess.PAWN, chess.BLACK))
     if pawns >= OPENING_MIN_PAWNS:
@@ -160,7 +130,7 @@ def classify(
         source = SOURCE_MATERIAL
     cp_ours = cp_white if our_color == chess.WHITE else -cp_white
     ctx = MatchContext(
-        board=board, our_color=our_color, margin=_margin_tag(cp_ours),
+        board=board, our_color=our_color, margin=margin_tag(cp_ours),
         margin_source=source, phase=phase_tag(board),
     )
     matches = tuple(m for matcher in matchers for m in matcher.match(ctx))

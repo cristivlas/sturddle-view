@@ -6,6 +6,20 @@ into prompt keys and playbook-file `when` tables directly.
 """
 from __future__ import annotations
 
+from ..chess.margins import (  # noqa: F401  re-exported tag vocabulary
+    MARGIN_BETTER,
+    MARGIN_CRUSHING,
+    MARGIN_DECISIVE,
+    MARGIN_EVEN,
+    MARGIN_HOPELESS,
+    MARGIN_LOSING,
+    MARGIN_LOST,
+    MARGIN_SLIGHTLY_BETTER,
+    MARGIN_SLIGHTLY_WORSE,
+    MARGIN_WINNING,
+    MARGIN_WORSE,
+)
+
 # Axes. Each names a `Situation` field.
 AXIS_MARGIN = "margin"
 AXIS_PHASE = "phase"
@@ -16,17 +30,17 @@ AXIS_PAWN = "pawn"
 AXIS_CASTLING = "castling"
 AXIS_FORMATION = "formation"
 
-MARGIN_LOST = "lost"
-MARGIN_LOSING = "losing"
-MARGIN_WORSE = "worse"
-MARGIN_EVEN = "even"
-MARGIN_BETTER = "better"
-MARGIN_WINNING = "winning"
-MARGIN_CRUSHING = "crushing"
-AHEAD_MARGINS = frozenset({MARGIN_BETTER, MARGIN_WINNING, MARGIN_CRUSHING})
-BEHIND_MARGINS = frozenset({MARGIN_WORSE, MARGIN_LOSING, MARGIN_LOST})
-# The extreme margins share their neighbor's plan text.
-BASE_MARGIN = {MARGIN_LOST: MARGIN_LOSING, MARGIN_CRUSHING: MARGIN_WINNING}
+AHEAD_MARGINS = frozenset({MARGIN_BETTER, MARGIN_WINNING, MARGIN_DECISIVE, MARGIN_CRUSHING})
+BEHIND_MARGINS = frozenset({MARGIN_WORSE, MARGIN_LOSING, MARGIN_HOPELESS, MARGIN_LOST})
+# the finer margins share their neighbor's plan text
+BASE_MARGIN = {
+    MARGIN_LOST: MARGIN_LOSING,
+    MARGIN_HOPELESS: MARGIN_LOSING,
+    MARGIN_SLIGHTLY_WORSE: MARGIN_EVEN,
+    MARGIN_SLIGHTLY_BETTER: MARGIN_EVEN,
+    MARGIN_DECISIVE: MARGIN_WINNING,
+    MARGIN_CRUSHING: MARGIN_WINNING,
+}
 BASE_MARGINS = frozenset({
     MARGIN_LOSING, MARGIN_WORSE, MARGIN_EVEN, MARGIN_BETTER, MARGIN_WINNING,
 })

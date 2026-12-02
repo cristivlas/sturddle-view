@@ -103,18 +103,24 @@ reports the engine's view of the accepted pick, it does not re-gate it.
 
 ### `margin` -- from our side's point of view
 
-| Tag | Condition (cp, our POV) |
-|-----|-------------------------|
-| `lost`     | <= -RESIGN_CP or mated-against |
-| `losing`   | <= -DECISIVE_CP |
-| `worse`    | <= -EDGE_CP |
-| `even`     | otherwise |
-| `better`   | >= EDGE_CP |
-| `winning`  | >= DECISIVE_CP |
-| `crushing` | >= RESIGN_CP or mate-for |
+| Tag | Condition (cp, our POV) | Plan text of |
+|-----|-------------------------|--------------|
+| `lost`           | <= -RESIGN_CP or mated-against | `losing` |
+| `hopeless`       | <= -DECISIVE_CP | `losing` |
+| `losing`         | <= -WINNING_CP | |
+| `worse`          | <= -CLEAR_CP | |
+| `slightly_worse` | <= -SLIGHT_CP | `even` |
+| `even`           | otherwise | |
+| `slightly_better`| >= SLIGHT_CP | `even` |
+| `better`         | >= CLEAR_CP | |
+| `winning`        | >= WINNING_CP | |
+| `decisive`       | >= DECISIVE_CP | `winning` |
+| `crushing`       | >= RESIGN_CP or mate-for | `winning` |
 
-Starting values (constants, tune live): EDGE_CP 100, DECISIVE_CP 300,
-RESIGN_CP 900.
+The bands live in `chess/margins.py`, shared with the analysis panel's
+one-line verdict. Starting values (constants, tune live): SLIGHT_CP 30,
+CLEAR_CP 70, WINNING_CP 150, DECISIVE_CP 300, RESIGN_CP 900 (the convert /
+resign notes).
 
 ### `phase` -- pawn-count buckets of 4 (as in the engine)
 

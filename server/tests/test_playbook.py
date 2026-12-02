@@ -15,10 +15,14 @@ from sturddle_view.play.matchers import (
     imbalance_tag,
     structure_tag,
 )
-from sturddle_view.play.playbook import (
+from sturddle_view.chess.margins import (
+    CLEAR_CP,
     DECISIVE_CP,
-    EDGE_CP,
     RESIGN_CP,
+    SLIGHT_CP,
+    WINNING_CP,
+)
+from sturddle_view.play.playbook import (
     Situation,
     classify,
     phase_tag,
@@ -50,9 +54,13 @@ from sturddle_view.play.playbook_tags import (
     IMBALANCE_MINORITY_THEIRS,
     MARGIN_BETTER,
     MARGIN_CRUSHING,
+    MARGIN_DECISIVE,
     MARGIN_EVEN,
+    MARGIN_HOPELESS,
     MARGIN_LOSING,
     MARGIN_LOST,
+    MARGIN_SLIGHTLY_BETTER,
+    MARGIN_SLIGHTLY_WORSE,
     MARGIN_WINNING,
     MARGIN_WORSE,
     PAWN_PASSED_OUTSIDE_OURS,
@@ -148,13 +156,17 @@ def _shuffled_knights() -> chess.Board:
 
 @pytest.mark.parametrize("cp, expected", [
     (-RESIGN_CP, MARGIN_LOST),
-    (-DECISIVE_CP, MARGIN_LOSING),
-    (-EDGE_CP, MARGIN_WORSE),
-    (-EDGE_CP + 1, MARGIN_EVEN),
+    (-DECISIVE_CP, MARGIN_HOPELESS),
+    (-WINNING_CP, MARGIN_LOSING),
+    (-CLEAR_CP, MARGIN_WORSE),
+    (-SLIGHT_CP, MARGIN_SLIGHTLY_WORSE),
+    (-SLIGHT_CP + 1, MARGIN_EVEN),
     (0, MARGIN_EVEN),
-    (EDGE_CP - 1, MARGIN_EVEN),
-    (EDGE_CP, MARGIN_BETTER),
-    (DECISIVE_CP, MARGIN_WINNING),
+    (SLIGHT_CP - 1, MARGIN_EVEN),
+    (SLIGHT_CP, MARGIN_SLIGHTLY_BETTER),
+    (CLEAR_CP, MARGIN_BETTER),
+    (WINNING_CP, MARGIN_WINNING),
+    (DECISIVE_CP, MARGIN_DECISIVE),
     (RESIGN_CP, MARGIN_CRUSHING),
 ])
 def test_margin_buckets_white_pov(cp, expected):
@@ -164,7 +176,7 @@ def test_margin_buckets_white_pov(cp, expected):
 
 
 def test_margin_flips_for_black():
-    got = classify(chess.Board(), score_white={"cp": DECISIVE_CP}, our_color=chess.BLACK)
+    got = classify(chess.Board(), score_white={"cp": WINNING_CP}, our_color=chess.BLACK)
     assert got.margin == MARGIN_LOSING
 
 
@@ -181,10 +193,10 @@ def test_mate_scores_map_to_extremes(mate, color, expected):
 
 def test_material_fallback_when_no_eval():
     got = classify(chess.Board(_ROOK_UP_FEN), score_white=None, our_color=chess.WHITE)
-    assert got.margin == MARGIN_WINNING
+    assert got.margin == MARGIN_DECISIVE
     assert got.margin_source == SOURCE_MATERIAL
     got = classify(chess.Board(_ROOK_UP_FEN), score_white=None, our_color=chess.BLACK)
-    assert got.margin == MARGIN_LOSING
+    assert got.margin == MARGIN_HOPELESS
 
 
 def test_unusable_eval_dicts_fall_back_to_material():
@@ -370,7 +382,7 @@ def test_render_additive_margin_then_phase_then_structure():
         COACH_MODE, chess.WHITE,
     )
     assert line.startswith(PLAYBOOK_LEAD)
-    assert "you are slightly worse;" in line
+    assert "you are worse;" in line
     margin_at = line.index(_frag(AXIS_MARGIN, MARGIN_WORSE))
     phase_at = line.index(_frag(AXIS_PHASE, PHASE_MIDDLEGAME))
     structure_at = line.index(_frag(AXIS_STRUCTURE, STRUCTURE_OPEN))
@@ -387,7 +399,7 @@ def test_render_phase_leads_in_endgame():
 
 def test_render_even_margin_has_no_margin_fragment():
     line = render_playbook(_situation(), COACH_MODE, chess.WHITE)
-    assert "you are level;" in line
+    assert "the position is about equal;" in line
     assert _frag(AXIS_PHASE, PHASE_MIDDLEGAME) in line
     assert not any(
         _frag(AXIS_MARGIN, m) in line
@@ -516,7 +528,7 @@ def test_lost_note_is_coach_only_and_not_in_opening():
 
 def test_render_commentator_names_side_to_move():
     line = render_playbook(_situation(margin=MARGIN_BETTER), COMMENTATOR_MODE, chess.BLACK)
-    assert "Black is slightly better;" in line
+    assert "Black is better;" in line
     assert "you" not in line.split(";")[0]
 
 
@@ -525,7 +537,7 @@ def test_render_material_source_is_hedged():
         _situation(margin=MARGIN_WINNING, margin_source=SOURCE_MATERIAL),
         COMMENTATOR_MODE, chess.WHITE,
     )
-    assert "White is clearly better by material;" in line
+    assert "White is much better by material;" in line
 
 
 def test_render_caps_fragment_count(monkeypatch):

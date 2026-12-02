@@ -408,19 +408,23 @@ def test_turn_message_carries_the_plan_line_on_a_structural_match():
     plan = next(line for line in msg.splitlines() if line.startswith(PLAYBOOK_LEAD))
     # Themes only: the standing stays behind the `plan` tool.
     assert "closed center" in plan
-    assert " is level" not in plan
+    assert "about equal" not in plan
+
+
+# black is a queen down: off even, so the standing names its subject.
+_QUEEN_ODDS_FEN = "rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
 
 def test_live_playbook_speaks_to_the_player_in_live_play():
-    plan = live_playbook(SimpleNamespace(hve=_FakeHve(board=chess.Board())))
+    plan = live_playbook(SimpleNamespace(hve=_FakeHve(board=chess.Board(_QUEEN_ODDS_FEN))))
     assert plan.startswith(f"{PLAYBOOK_LEAD}you are ")
 
 
 def test_live_playbook_names_the_side_to_move_in_review():
-    board = chess.Board()
+    board = chess.Board(_QUEEN_ODDS_FEN)
     board.push_san("e4")
     hve = _FakeHve(
-        board=board, pre_analysis_mode=Mode.VIEWING,
+        board=board, start_fen=_QUEEN_ODDS_FEN, pre_analysis_mode=Mode.VIEWING,
         view_full_moves=[chess.Move.from_uci("e2e4")],
     )
     plan = live_playbook(SimpleNamespace(hve=hve))
