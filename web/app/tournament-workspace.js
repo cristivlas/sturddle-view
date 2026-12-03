@@ -1145,7 +1145,7 @@ function renderEngines(ctx) {
       proxyId: pid,
       label: `${engineLabel}`,
       engineName: engineLabel,
-    }));
+    }), { watchingIcon: "gear" });
     list.appendChild(li);
   }
   if (atBottom) scrollToBottom(scroller);

@@ -5392,6 +5392,11 @@ wa-dialog.tournament-form-dialog::part(footer) {
 .wb-sched-attach-btn.is-watching wa-icon::part(svg) {
   animation: watch-gear-spin var(--spin-period) linear var(--spin-delay) infinite;
 }
+/* idle engine: the gear holds still. not paused: rebuilt rows would each
+   freeze at a new phase and twitch */
+.wb-engine-idle .wb-sched-attach-btn.is-watching wa-icon::part(svg) {
+  animation: none;
+}
 @media (prefers-reduced-motion: reduce) {
   .wb-sched-attach-btn.is-watching wa-icon::part(svg) { animation: none; }
 }
