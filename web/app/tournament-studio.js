@@ -774,8 +774,8 @@ function liveRow(iconHtml, label) {
   return li;
 }
 
-function addWatchControls(ctx, li, attachKey, openOpts) {
-  appendWatchControls(li, attachKey, () => studioWatch(ctx, openOpts));
+function addWatchControls(ctx, li, attachKey, openOpts, watchOpts) {
+  appendWatchControls(li, attachKey, () => studioWatch(ctx, openOpts), watchOpts);
 }
 
 function renderEnginesPane(ctx) {
@@ -791,7 +791,8 @@ function renderEnginesPane(ctx) {
   for (const [pid, label] of engineRowEntries(proxies, ctx.enginesSort)) {
     const li = liveRow(ICON_ENGINE_ROW, label);
     markEngineRow(li, ctx.live.livePairings.has(pid));
-    addWatchControls(ctx, li, pid, { proxyId: pid, label, engineName: label });
+    addWatchControls(ctx, li, pid, { proxyId: pid, label, engineName: label },
+      { watchingIcon: "gear" });
     ul.appendChild(li);
   }
   pane.replaceChildren(ul);

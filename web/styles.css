@@ -5386,6 +5386,15 @@ wa-dialog.tournament-form-dialog::part(footer) {
 }
 /* Not watching: the eye-slash holds its slot, so the eyes stay aligned. */
 .wb-sched-unwatch-btn:disabled { visibility: hidden; }
+@keyframes watch-gear-spin { to { transform: rotate(360deg); } }
+/* spin the square svg, not the wider host box, so the gear doesn't wobble.
+   duration + phase come from JS so rebuilt rows don't restart the spin */
+.wb-sched-attach-btn.is-watching wa-icon::part(svg) {
+  animation: watch-gear-spin var(--spin-period) linear var(--spin-delay) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wb-sched-attach-btn.is-watching wa-icon::part(svg) { animation: none; }
+}
 .wb-sched-pair .wb-sched-icon { color: var(--muted); }
 
 /* Engine rows: playing/idle (3+ engine tourneys leave engines idle). Playing
