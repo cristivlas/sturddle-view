@@ -2,7 +2,7 @@
 // per ply, running top to bottom from the first observed ply, mover-POV
 // (STM) centipawns against a vertical zero midline -- a bar extends
 // right when the side that moved judged itself ahead, left when behind,
-// scaled to the panel's width. Fill marks the mover: light = white,
+// log-scaled to the panel's width. Fill marks the mover: light = white,
 // dark outlined = black. Bars have fixed thickness; when the game
 // outgrows the panel the chart scrolls, sticking to the newest ply
 // unless the user scrolled away. Samples accumulate while hidden (cheap
@@ -20,8 +20,6 @@ import {
   scrollToRight,
 } from "./wb-utils.js";
 
-// Bars saturate at this many centipawns; mate scores pin to it.
-const CLAMP_CP = 750;
 const BAR_THICKNESS_PX = 23;
 const BAR_GAP_PX = 1;
 // Play strip only: floor on bar length so near-zero evals still show a nub.
@@ -51,12 +49,18 @@ function readLabelStyle() {
   return { labelFont, offBarLabelColor };
 }
 
-// {cp|mate} (any POV) -> centipawns clamped to +/-CLAMP_CP, or null when
-// the score carries nothing plottable. Mate pins to the saturation value.
-function scoreToClampedCp(score) {
-  if (score?.mate != null) return score.mate >= 0 ? CLAMP_CP : -CLAMP_CP;
-  if (score?.cp != null) return score.cp;
-  return null;
+// Bar scale, both graphs: log, so big leads stay apart (+9 vs +40) instead
+// of saturating; full length at FULL_SCALE_CP, where mates pin.
+const FULL_SCALE_CP = 5000;
+const CP_PER_PAWN = 100;
+
+// {cp|mate} (any POV) -> signed bar fraction in [-1, 1], or null when the
+// score carries nothing plottable.
+function evalFrac(score) {
+  if (score?.mate != null) return score.mate >= 0 ? 1 : -1;
+  if (score?.cp == null) return null;
+  const f = Math.log1p(Math.abs(score.cp) / CP_PER_PAWN) / Math.log1p(FULL_SCALE_CP / CP_PER_PAWN);
+  return Math.sign(score.cp) * Math.min(1, f);
 }
 
 // Size the canvas backing store to CSS-pixels * devicePixelRatio and map
@@ -107,7 +111,7 @@ function createCanvasWidget(className, { onReveal } = {}) {
 }
 
 export function createEvalGraph() {
-  let samples = []; // index = ply, value = {cp (mover POV), w: moverIsWhite, label} (sparse)
+  let samples = []; // index = ply, value = {frac (mover POV, see evalFrac), w: moverIsWhite, label} (sparse)
   let firstPly = null;
   let stickToBottom = false; // force-scroll to newest on next draw (reveal)
   const rig = createCanvasWidget("lg-eval-graph", { onReveal: () => { stickToBottom = true; } });
@@ -132,7 +136,7 @@ export function createEvalGraph() {
     for (let ply = firstPly ?? 0; ply < samples.length; ply++) {
       const s = samples[ply];
       if (s == null) continue;
-      const frac = Math.max(-1, Math.min(1, s.cp / CLAMP_CP));
+      const { frac } = s;
       const bw = Math.max(1, Math.abs(frac) * (mid - 1));
       const x = frac >= 0 ? mid : mid - bw;
       const y = (ply - firstPly) * BAR_THICKNESS_PX;
@@ -165,10 +169,10 @@ export function createEvalGraph() {
   // `score` is the unified {cp|mate} shape, mover (STM) POV. Returns
   // false when it carries nothing plottable.
   function add(ply, score, moverIsWhite) {
-    const cp = scoreToClampedCp(score);
-    if (cp == null) return false;
+    const frac = evalFrac(score);
+    if (frac == null) return false;
     if (firstPly == null || ply < firstPly) firstPly = ply;
-    samples[ply] = { cp, w: !!moverIsWhite, label: fmtScore(score, { signed: true }) };
+    samples[ply] = { frac, w: !!moverIsWhite, label: fmtScore(score, { signed: true }) };
     if (rig.isVisible()) draw();
     return true;
   }
@@ -190,7 +194,7 @@ export const EVAL_EMPTY_CLASS = "eval-empty";
 // Horizontal eval strip for the Play perspective: one vertical bar per
 // ply that has an eval, running left to right, mover-POV centipawns
 // against a horizontal zero midline -- a bar grows up when the side that
-// moved judged itself ahead, down when behind, scaled to the strip's
+// moved judged itself ahead, down when behind, log-scaled to the strip's
 // current height (so it tracks layout reflow). One side only (a live
 // game: the engine's plies): accent fill, background tinted top/bottom
 // for that side/the other. Both sides (e.g. an engine-vs-engine PGN):
@@ -199,7 +203,7 @@ export const EVAL_EMPTY_CLASS = "eval-empty";
 // the newest ply unless scrolled away -- in view mode, following the
 // cursor's bar instead.
 export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {}) {
-  let samples = []; // [{cp (mover POV), w: moverIsWhite, label, ply}]
+  let samples = []; // [{frac (mover POV, see evalFrac), w: moverIsWhite, label, ply}]
   let bothSides = false;
   // View mode: 0-based ply of the cursor's move (-1 at the start
   // position); null in play mode.
@@ -256,10 +260,9 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
     const bw = BAR_THICKNESS_PX - BAR_GAP_PX;
     for (let i = 0; i < samples.length; i++) {
       const s = samples[i];
-      const frac = Math.max(-1, Math.min(1, s.cp / CLAMP_CP));
-      const bl = Math.max(BAR_MIN_LEN_PX, Math.abs(frac) * (mid - 1));
+      const bl = Math.max(BAR_MIN_LEN_PX, Math.abs(s.frac) * (mid - 1));
       const x = i * BAR_THICKNESS_PX;
-      const y = frac >= 0 ? mid - bl : mid; // grow up when mover is ahead
+      const y = s.frac >= 0 ? mid - bl : mid; // grow up when mover is ahead
       if (!bothSides) {
         ctx.fillStyle = barFill;
         ctx.fillRect(x, y, bw, bl);
@@ -305,9 +308,9 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
   function setSamples(items, cursor = null) {
     const next = [];
     for (const { score, ply, moverWhite } of items) {
-      const cp = scoreToClampedCp(score);
-      if (cp == null) continue;
-      next.push({ cp, w: !!moverWhite, label: fmtScore(score, { signed: true }), ply });
+      const frac = evalFrac(score);
+      if (frac == null) continue;
+      next.push({ frac, w: !!moverWhite, label: fmtScore(score, { signed: true }), ply });
     }
     if (next.length > samples.length || cursor !== cursorPly) snapScroll = true;
     samples = next;
