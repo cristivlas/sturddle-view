@@ -159,9 +159,15 @@ _DEPTHLESS_EVAL_RE = re.compile(
     r"(?<![^\s])(?P<eval>[+-]\d+\.\d{2}|[+-]M\d+)(?:\s+\d+(?:\.\d+)?\s*(?:ms|s))?\s*\}?\s*$"
 )
 
+# "<eval> d=<depth> <time>" at the END, e.g. "-0.61 d=25 39.9s". The POV
+# isn't stated; assumed white (both engines' signs agree in the sample).
+_D_KEY_EVAL_RE = re.compile(
+    rf"(?<![^\s])(?P<eval>{_CUTECHESS_EVAL_TOKEN})\s+d=(?P<depth>\d+)(?:\s+(?P<time>\d+(?:\.\d+)?)\s*(?P<unit>ms|s))?\s*\}}?\s*$"
+)
+
 # End-anchored machine tokens, most specific first; the sanitizer strips one.
 _TRAILING_MACHINE_RES = (
-    _CUTECHESS_EVAL_RE, _DEPTHLESS_EVAL_RE, _CUTECHESS_TIME_ONLY_RE, _TRAILING_MACHINE_TIME_RE,
+    _CUTECHESS_EVAL_RE, _D_KEY_EVAL_RE, _DEPTHLESS_EVAL_RE, _CUTECHESS_TIME_ONLY_RE, _TRAILING_MACHINE_TIME_RE,
 )
 
 # [%eval ...] bracket comment: ChessBase / GBSelect style is "<int_cp>,<depth>"
@@ -185,8 +191,9 @@ _WS_RE = re.compile(r"\s+")
 def _sanitize_comment(comment: str | None) -> str | None:
     """Strip machine annotations from a PGN comment, leaving human prose
     verbatim (modulo whitespace). Removes [%...] bracket tags, the cutechess
-    "<eval>/<depth> <time>" trailing token (and our depth-less form), a
-    remainder that is only an engine PV in parens, and the "(Book)" marker.
+    "<eval>/<depth> <time>" trailing token (also "<eval> d=<depth>" and our
+    depth-less form), a remainder that is only an engine PV in parens, and
+    the "(Book)" marker.
     Returns None when nothing readable remains."""
     if not comment:
         return None
@@ -213,12 +220,16 @@ def _cutechess_time_seconds(comment: str | None) -> float | None:
     """Best-effort parse of the time-spent field from a cutechess-style
     comment. Returns seconds or None if no match.
 
-    Accepts both the full form ``{<eval>/<depth> <time>s}`` and the
-    time-only variant ``{<time>s}`` we emit on plies with no engine
-    search, also after comment prose.
+    Accepts the full form ``{<eval>/<depth> <time>s}``, the
+    ``{<eval> d=<depth> <time>s}`` form, and the time-only variant
+    ``{<time>s}`` we emit on plies with no engine search, also after
+    comment prose.
     """
     if not comment:
         return None
+    m = _D_KEY_EVAL_RE.search(comment)
+    if m and m.group("time"):
+        return _time_seconds(m.group("time"), m.group("unit"))
     m = (
         _CUTECHESS_TIME_RE.search(comment)
         or _CUTECHESS_TIME_ONLY_RE.search(comment)
@@ -226,11 +237,15 @@ def _cutechess_time_seconds(comment: str | None) -> float | None:
     )
     if not m:
         return None
+    return _time_seconds(m.group(1), m.group(2))
+
+
+def _time_seconds(value: str, unit: str | None) -> float | None:
     try:
-        v = float(m.group(1))
+        v = float(value)
     except ValueError:
         return None
-    return v / _MS_PER_SECOND if m.group(2) == "ms" else v
+    return v / _MS_PER_SECOND if unit == "ms" else v
 
 
 def _parse_eval_token(tok: str) -> dict | None:
@@ -290,7 +305,8 @@ def _parse_pgn_eval(comment: str | None, mover_white: bool) -> dict | None:
        white POV.
     3. Cutechess/fastchess trailing ``<eval>/<depth>`` -- float pawns or
        ``M<n>``, STM POV.
-    4. Our depth-less trailing ``<eval>`` (same POV), written when the
+    4. Trailing ``<eval> d=<depth>``, assumed white POV.
+    5. Our depth-less trailing ``<eval>`` (STM POV), written when the
        eval came in without a depth.
     """
     if not comment:
@@ -319,7 +335,14 @@ def _parse_pgn_eval(comment: str | None, mover_white: bool) -> dict | None:
         if score is not None:
             return _with_depth(score if mover_white else flip_score(score), m.group("depth"))
 
-    # 4: our depth-less trailing token
+    # 4: "<eval> d=<depth>" trailing token
+    m = _D_KEY_EVAL_RE.search(comment)
+    if m:
+        score = _parse_eval_token(m.group("eval"))
+        if score is not None:
+            return _with_depth(score, m.group("depth"))
+
+    # 5: our depth-less trailing token
     m = _DEPTHLESS_EVAL_RE.search(comment)
     if m:
         score = _parse_eval_token(m.group("eval"))

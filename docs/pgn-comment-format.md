@@ -98,3 +98,8 @@ the end of the comment (`_DEPTHLESS_EVAL_RE`) -- after the `/depth` form.
 Known cost: prose that ends in a bare `+0.50` reads as an eval. External
 cutechess/fastchess output always carries `/depth`, so only our own files
 and such prose are affected.
+
+A third trailing shape, `<eval> d=<depth> <time>` (e.g. `-0.61 d=25
+39.9s`), is read on import (`_D_KEY_EVAL_RE`). The format doesn't state its
+POV; it is assumed white, since in the sample file both engines' evals agree
+in sign that way and contradict each other read as STM. Never emitted.
