@@ -1694,6 +1694,11 @@ async function enterViewAtPly(state, plyIndex) {
   }
 }
 
+// View mode: cursor to the position AFTER the move at plyIndex.
+function viewJumpToPly(state, plyIndex) {
+  doViewNav(state, "/game/view/goto", { ply: plyIndex + 1 });
+}
+
 // Eval-bar click: in view mode jump to that ply, as a move-list click does;
 // in play mode enter view mode there.
 function canJumpToBar(state, ply) {
@@ -1705,7 +1710,7 @@ function onEvalBarClick(state, ply) {
   if (!state.viewing) {
     enterViewAtPly(state, ply);
   } else if (canJumpToBar(state, ply)) {
-    doViewNav(state, "/game/view/goto", { ply: ply + 1 });
+    viewJumpToPly(state, ply);
   }
 }
 
@@ -2551,9 +2556,8 @@ export const playPerspective = {
           if (held) view.releaseBoard({ snap: true });
         }
       },
-      // Click on a move in the list (view mode only) -> jump cursor to
-      // the position AFTER that move, i.e. ply = plyIndex + 1.
-      onMoveJump: (plyIndex) => doViewNav(state, "/game/view/goto", { ply: plyIndex + 1 }),
+      // Click on a move in the list (view mode only).
+      onMoveJump: (plyIndex) => viewJumpToPly(state, plyIndex),
       // Click a past move in PLAY mode -> flip into server view mode at that
       // ply. Scrubbing to the live game's last ply auto-returns to play.
       onPlayMoveClick: (plyIndex) => enterViewAtPly(state, plyIndex),
@@ -2593,7 +2597,7 @@ export const playPerspective = {
           refreshXgameToasts(state);
           return;
         }
-        doViewNav(state, "/game/view/goto", { ply: plyIndex + 1 });
+        viewJumpToPly(state, plyIndex);
       },
     });
     state.view = view;
