@@ -1,17 +1,24 @@
 """Unit tests for the per-ply PGN eval parser.
 
-Three formats supported, all normalized to white POV on output:
+Formats supported, all normalized to white POV on output:
 1. ``[%eval CP,DEPTH]`` -- integer cp + depth, STM POV (GBSelect/ChessBase).
 2. ``[%eval VALUE]`` -- Lichess float pawns or ``#N``, white POV.
 3. Cutechess/fastchess trailing ``<eval>/<depth>`` -- float pawns or M<n>, STM POV.
+4. Trailing ``<eval> d=<depth>`` -- float pawns, assumed white POV.
+5. Our depth-less trailing ``<eval>`` -- STM POV.
 """
 from __future__ import annotations
+
+from pathlib import Path
 
 from sturddle_view.play.import_position import (
     _cutechess_time_seconds,
     _parse_pgn_eval,
     _sanitize_comment,
+    parse_pgn,
 )
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 # --- Cutechess / fastchess: STM POV, float pawns, eval/depth time ---
@@ -211,6 +218,36 @@ def test_depthless_token_time_is_parsed():
 def test_depthless_token_is_stripped_by_sanitize():
     assert _sanitize_comment("Good move! +0.34 1.0s") == "Good move!"
     assert _sanitize_comment("+0.34") is None
+
+
+# --- "<eval> d=<depth> <time>s" token, e.g. "-0.61 d=25 39.9s": no stated
+# POV, assumed white (no flip for black). ---
+
+def test_d_key_token_is_white_pov():
+    assert _parse_pgn_eval("-0.61 d=25 39.9s", mover_white=True) == {"cp": -61, "depth": 25}
+    assert _parse_pgn_eval("2.28 d=22 10.2s", mover_white=False) == {"cp": 228, "depth": 22}
+
+
+def test_d_key_token_time_is_parsed():
+    assert _cutechess_time_seconds("0.00 d=30 13.6s") == 13.6
+    assert _cutechess_time_seconds("0.00 d=30 40s") == 40
+    assert _cutechess_time_seconds("0.00 d=30 250ms") == 0.25
+    assert _cutechess_time_seconds("0.00 d=30") is None
+
+
+def test_d_key_token_is_stripped_by_sanitize():
+    assert _sanitize_comment("-0.61 d=25 39.9s") is None
+    assert _sanitize_comment("Good move! 12.17 d=26 7.5s") == "Good move!"
+
+
+def test_d_key_fixture_every_commented_ply_is_an_eval():
+    pos = parse_pgn((FIXTURES / "Bitfox vs Sturddle, 2026.pgn").read_text(encoding="utf-8"))
+    # book moves (1. c4 .. 8...a5) carry no comment
+    assert pos.eval_history[:16] == [None] * 16
+    assert None not in pos.eval_history[16:]
+    # 9. e4 {-0.61 d=25 39.9s} Nd7 {-0.31 d=25 26.3s}: black's not flipped
+    assert pos.eval_history[16:18] == [{"cp": -61, "depth": 25}, {"cp": -31, "depth": 25}]
+    assert pos.comments is None
 
 
 def test_sanitize_strips_exactly_one_trailing_token():
