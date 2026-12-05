@@ -182,28 +182,36 @@ export function createEvalGraph() {
   return { el, add, clear, setVisible: rig.setVisible, dispose: rig.dispose };
 }
 
-// Marks a strip with nothing plotted (view mode / pre-eval play). The play
-// dock hides slots holding an empty strip and counts them out of dock-empty
-// accounting; CSS hides the slot itself.
+// Marks a strip with nothing plotted (pre-eval play / a view without
+// evals). The play dock hides slots holding an empty strip and counts them
+// out of dock-empty accounting; CSS hides the slot itself.
 export const EVAL_EMPTY_CLASS = "eval-empty";
 
 // Horizontal eval strip for the Play perspective: one vertical bar per
-// engine ply, running left to right, engine-POV centipawns against a
-// horizontal zero midline -- a bar grows up when the engine judged
-// itself ahead, down when behind, scaled to the strip's current height
-// (so it tracks layout reflow). Background is tinted top/bottom for the
-// engine's/opponent's side. Only the engine's plies get bars; the
-// human's are skipped. Fill marks the engine's color: light = white,
-// dark outlined = black. Bars have fixed width; when the game outgrows
-// the strip it scrolls, sticking to the newest ply unless scrolled away.
+// ply that has an eval, running left to right, mover-POV centipawns
+// against a horizontal zero midline -- a bar grows up when the side that
+// moved judged itself ahead, down when behind, scaled to the strip's
+// current height (so it tracks layout reflow). One side only (a live
+// game: the engine's plies): accent fill, background tinted top/bottom
+// for that side/the other. Both sides (e.g. an engine-vs-engine PGN):
+// fill marks the mover, light = white, dark outlined = black. Bars have
+// fixed width; when the game outgrows the strip it scrolls, sticking to
+// the newest ply unless scrolled away -- in view mode, following the
+// cursor's bar instead.
 export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {}) {
-  let samples = []; // [{cp (engine POV), w: engineIsWhite, label, ply}]
-  let stickToRight = false; // force-scroll to newest on next draw (reveal)
-  const rig = createCanvasWidget("game-view-eval-bar", { onReveal: () => { stickToRight = true; } });
+  let samples = []; // [{cp (mover POV), w: moverIsWhite, label, ply}]
+  let bothSides = false;
+  // View mode: 0-based ply of the cursor's move (-1 at the start
+  // position); null in play mode.
+  let cursorPly = null;
+  // Force-scroll on next draw: to the cursor's bar in view mode, else to
+  // the newest.
+  let snapScroll = false;
+  const rig = createCanvasWidget("game-view-eval-bar", { onReveal: () => { snapScroll = true; } });
   const { el, canvas, ctx } = rig;
   el.classList.add(EVAL_EMPTY_CLASS);
-  // One fill for every bar: the engine's side is constant per game (and
-  // shown on the board), so color is spent on contrast, not on side.
+  // One-sided fill: the side is constant (and shown on the board), so
+  // color is spent on contrast, not on side.
   const barFill = getComputedStyle(document.documentElement)
     .getPropertyValue("--accent-line").trim() || COLOR_WHITE_BAR;
 
@@ -218,7 +226,8 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
   });
 
   // Click a bar -> navigate to that ply (same as clicking the move). The
-  // stored ply is the engine move's 0-based index (human plies have no bar).
+  // stored ply is the move's 0-based index (plies without an eval have no
+  // bar).
   if (onBarClick) {
     canvas.addEventListener("click", (e) => {
       const s = barAt(e.offsetX);
@@ -235,11 +244,11 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
     canvas.style.width = `${w}px`;
     ctx.clearRect(0, 0, w, h);
     const mid = h / 2;
-    if (samples.length) {
-      const engineIsWhite = samples[0].w;
-      ctx.fillStyle = engineIsWhite ? COLOR_HALF_WHITE : COLOR_HALF_BLACK;
+    if (samples.length && !bothSides) {
+      const sideIsWhite = samples[0].w;
+      ctx.fillStyle = sideIsWhite ? COLOR_HALF_WHITE : COLOR_HALF_BLACK;
       ctx.fillRect(0, 0, w, mid);
-      ctx.fillStyle = engineIsWhite ? COLOR_HALF_BLACK : COLOR_HALF_WHITE;
+      ctx.fillStyle = sideIsWhite ? COLOR_HALF_BLACK : COLOR_HALF_WHITE;
       ctx.fillRect(0, mid, w, h - mid);
     }
     ctx.fillStyle = COLOR_MIDLINE;
@@ -250,36 +259,68 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
       const frac = Math.max(-1, Math.min(1, s.cp / CLAMP_CP));
       const bl = Math.max(BAR_MIN_LEN_PX, Math.abs(frac) * (mid - 1));
       const x = i * BAR_THICKNESS_PX;
-      const y = frac >= 0 ? mid - bl : mid; // grow up when engine is ahead
-      ctx.fillStyle = barFill;
+      const y = frac >= 0 ? mid - bl : mid; // grow up when mover is ahead
+      if (!bothSides) {
+        ctx.fillStyle = barFill;
+        ctx.fillRect(x, y, bw, bl);
+        continue;
+      }
+      ctx.fillStyle = s.w ? COLOR_WHITE_BAR : COLOR_BLACK_BAR;
       ctx.fillRect(x, y, bw, bl);
+      if (!s.w) {
+        ctx.strokeStyle = COLOR_BLACK_BAR_EDGE;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, bw - 1), Math.max(1, bl - 1));
+      }
     }
-    if (pinned || stickToRight) {
-      stickToRight = false;
+    if (cursorPly != null) {
+      if (snapScroll) scrollCursorIntoView();
+    } else if (pinned || snapScroll) {
       scrollToRight(el);
     }
+    snapScroll = false;
   });
   rig.setDraw(draw);
 
-  // `items` is the engine's plies in order: {score (unified {cp|mate},
-  // engine POV), ply (0-based move index)}. Entries that carry nothing
-  // plottable are dropped. `engineIsWhite` fixes every bar's fill.
-  function setSamples(items, engineIsWhite) {
+  // Bring the cursor's bar (the last one at or before the cursor) into
+  // view; the strip's start when none precedes it.
+  function scrollCursorIntoView() {
+    let i = -1;
+    while (i + 1 < samples.length && samples[i + 1].ply <= cursorPly) i++;
+    if (i < 0) {
+      el.scrollLeft = 0;
+      return;
+    }
+    const x = i * BAR_THICKNESS_PX;
+    if (x < el.scrollLeft) el.scrollLeft = x;
+    else if (x + BAR_THICKNESS_PX > el.scrollLeft + el.clientWidth) {
+      el.scrollLeft = x + BAR_THICKNESS_PX - el.clientWidth;
+    }
+  }
+
+  // `items` is the plies with an eval, in order: {score (unified {cp|mate},
+  // mover POV), ply (0-based move index), moverWhite}. Entries that carry
+  // nothing plottable are dropped. `cursor`: the view cursor's ply (see
+  // cursorPly), null in play mode.
+  function setSamples(items, cursor = null) {
     const next = [];
-    for (const { score, ply } of items) {
+    for (const { score, ply, moverWhite } of items) {
       const cp = scoreToClampedCp(score);
       if (cp == null) continue;
-      next.push({ cp, w: !!engineIsWhite, label: fmtScore(score, { signed: true }), ply });
+      next.push({ cp, w: !!moverWhite, label: fmtScore(score, { signed: true }), ply });
     }
-    const grew = next.length > samples.length;
+    if (next.length > samples.length || cursor !== cursorPly) snapScroll = true;
     samples = next;
+    cursorPly = cursor;
+    bothSides = samples.some((s) => s.w) && samples.some((s) => !s.w);
     el.classList.toggle(EVAL_EMPTY_CLASS, samples.length === 0);
-    if (grew) stickToRight = true;
     if (rig.isVisible()) draw();
   }
 
   function clear() {
     samples = [];
+    bothSides = false;
+    cursorPly = null;
     el.classList.add(EVAL_EMPTY_CLASS);
     if (rig.isVisible()) draw();
   }
