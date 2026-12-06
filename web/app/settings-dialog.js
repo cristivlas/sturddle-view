@@ -257,17 +257,30 @@ export async function openSettingsDialog({
       });
 
       // --- AI Analysis tab ---
-      const { tab: analysisTab, panel: analysisPanel, mount: mountAnalysis } = buildAnalysisTab({
+      const {
+        tab: analysisTab, panel: analysisPanel, mount: mountAnalysis, setEngines: setAnalysisEngines,
+      } = buildAnalysisTab({
         api, initial, dialog, engineList, activeEngineId,
         putSettings, putSettingsDebounced, debounce,
       });
       // Defer the model row (and its /models fetch) to first activation so
       // opening Settings on another tab issues no provider call.
       let analysisMounted = false;
+      let enginesFetchSeq = 0;
       tabs.addEventListener("wa-tab-show", (ev) => {
-        if (ev.detail?.name !== analysisPanel.name || analysisMounted) return;
-        analysisMounted = true;
-        mountAnalysis();
+        if (ev.detail?.name !== analysisPanel.name) return;
+        if (!analysisMounted) {
+          analysisMounted = true;
+          mountAnalysis();
+        }
+        // engines added/removed on the Engines tab since the dialog opened;
+        // only the latest fetch applies
+        const seq = ++enginesFetchSeq;
+        api("GET", "/engines")
+          .then((info) => {
+            if (seq === enginesFetchSeq) setAnalysisEngines(info.engines || [], info.selected_id || "");
+          })
+          .catch(() => {});
       });
       // --- Recents tab ---
       // `select` (a recents hash) comes from the import dropdown's gear.

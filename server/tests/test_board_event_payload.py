@@ -76,6 +76,19 @@ async def test_view_payload_eval_at_cursor(hve):
     assert hve._view_payload()["has_eval"] is True
 
 
+async def test_view_board_event_ships_whole_eval_history(hve):
+    """The eval strip plots every ply's eval, whatever the cursor."""
+    evals = [{"cp": 30}, {"cp": -10}, None, {"mate": 5}]
+    await _enter_view(hve, eval_history=evals)
+    await hve.view_goto(1)
+    assert hve._board_event().payload["eval_history"] == evals
+
+
+async def test_view_board_event_eval_history_none_without_evals(hve):
+    await _enter_view(hve)
+    assert hve._board_event().payload["eval_history"] is None
+
+
 async def test_view_payload_comment_at_cursor(hve):
     """Comments[cursor-1] surfaces at cursor>=1; cursor==0 surfaces root comment."""
     await _enter_view(

@@ -171,22 +171,27 @@ function humanToMove(state) {
   return state.humanWhite ? state.turn === SIDE.WHITE : state.turn === SIDE.BLACK;
 }
 
-// Rebuild the eval strip from the authoritative per-ply history: engine
-// plies only (human slots are null), white POV flipped to engine POV. Null
-// history (view mode / no game) clears it.
-function feedEvalBar(state, evalHistory) {
+// Rebuild the eval strip from the authoritative per-ply history (white POV,
+// null on plies without an eval: a live game's human moves), each entry
+// flipped to its mover's POV. Null history (no game) clears it. The side to
+// move at the board's position (state.turn) fixes every ply's mover -- a
+// game may start with black to move. `view`: the view payload, or null.
+function feedEvalBar(state, evalHistory, view) {
   const bar = getEvalBarApi();
   if (!bar) return;
-  const engineWhite = !state.humanWhite;
+  const cursor = view ? view.cursor : state.movesPlayed;
+  const whiteAtCursor = state.turn === SIDE.WHITE;
   // Carry each entry's ply (0-based move index) so a bar click can navigate
-  // there; human plies are null and produce no bar.
+  // there.
   const items = [];
   if (Array.isArray(evalHistory)) {
     evalHistory.forEach((ev, ply) => {
-      if (ev != null) items.push({ score: sidePovScore(ev, engineWhite), ply });
+      if (ev == null) return;
+      const moverWhite = whiteAtCursor === (((cursor - ply) & 1) === 0);
+      items.push({ score: sidePovScore(ev, moverWhite), ply, moverWhite });
     });
   }
-  bar.setSamples(items, engineWhite);
+  bar.setSamples(items, view ? cursor - 1 : null);
 }
 
 function formatResult(payload, humanWhite) {
@@ -1689,6 +1694,26 @@ async function enterViewAtPly(state, plyIndex) {
   }
 }
 
+// View mode: cursor to the position AFTER the move at plyIndex.
+function viewJumpToPly(state, plyIndex) {
+  doViewNav(state, "/game/view/goto", { ply: plyIndex + 1 });
+}
+
+// Eval-bar click: in view mode jump to that ply, as a move-list click does;
+// in play mode enter view mode there.
+function canJumpToBar(state, ply) {
+  if (state.viewing) return !state.analyzing && !state.editing;
+  return canEnterViewAtPly(state, ply);
+}
+
+function onEvalBarClick(state, ply) {
+  if (!state.viewing) {
+    enterViewAtPly(state, ply);
+  } else if (canJumpToBar(state, ply)) {
+    viewJumpToPly(state, ply);
+  }
+}
+
 async function onPlayFromHereImpl(state) {
   if (state.playFromHereInflight) return;  // debounce double-click
   state.playFromHereInflight = true;
@@ -2204,8 +2229,8 @@ function handleBusEvent(state, ai, aiCtx, evt) {
       }
       if (evt.payload.turn) state.turn = evt.payload.turn;
       const isHumanToMove = humanToMove(state);
-      // humanWhite is settled above; rebuild the eval strip in engine POV.
-      feedEvalBar(state, evt.payload.eval_history);
+      // turn is settled above; rebuild the eval strip in mover POV.
+      feedEvalBar(state, evt.payload.eval_history, v);
       if (typeof evt.payload.analyzing === "boolean") {
         setAnalyzing(state, evt.payload.analyzing);
         syncBoardInputEnabled(state);
@@ -2531,9 +2556,8 @@ export const playPerspective = {
           if (held) view.releaseBoard({ snap: true });
         }
       },
-      // Click on a move in the list (view mode only) -> jump cursor to
-      // the position AFTER that move, i.e. ply = plyIndex + 1.
-      onMoveJump: (plyIndex) => doViewNav(state, "/game/view/goto", { ply: plyIndex + 1 }),
+      // Click on a move in the list (view mode only).
+      onMoveJump: (plyIndex) => viewJumpToPly(state, plyIndex),
       // Click a past move in PLAY mode -> flip into server view mode at that
       // ply. Scrubbing to the live game's last ply auto-returns to play.
       onPlayMoveClick: (plyIndex) => enterViewAtPly(state, plyIndex),
@@ -2573,7 +2597,7 @@ export const playPerspective = {
           refreshXgameToasts(state);
           return;
         }
-        doViewNav(state, "/game/view/goto", { ply: plyIndex + 1 });
+        viewJumpToPly(state, plyIndex);
       },
     });
     state.view = view;
@@ -2590,9 +2614,9 @@ export const playPerspective = {
     // Rail dock: two-slot dock destination in the band under the moves
     // list (positioned by positionSideRail). Default home of the Engine Eval
     // window; any dock window can be dragged into it while a slot is free.
-    // Bar click -> enter view mode at that ply (same as clicking the move in
-    // the list); handlers go through setEvalBarCallbacks because the window
-    // body outlives this mount's closures.
+    // Bar click -> that ply (same as clicking the move in the list);
+    // handlers go through setEvalBarCallbacks because the window body
+    // outlives this mount's closures.
     const railDock = document.createElement("div");
     railDock.className = "play-rail-dock dock-empty";
     const sideRail = sideHost.querySelector(".game-view-side");
@@ -2601,8 +2625,8 @@ export const playPerspective = {
     else sideRail?.appendChild(railDock);
     setRailDockContainer(railDock);
     setEvalBarCallbacks({
-      onBarClick: (ply) => enterViewAtPly(state, ply),
-      isBarNavigable: (ply) => canEnterViewAtPly(state, ply),
+      onBarClick: (ply) => onEvalBarClick(state, ply),
+      isBarNavigable: (ply) => canJumpToBar(state, ply),
     });
     // X on the eval graph (dock slot or float) -> clear setting.
     evalBar.setOnUserClose(() => putSettingOff(ctx, SETTING_SHOW_EVAL_GRAPH));

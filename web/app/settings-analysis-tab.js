@@ -169,8 +169,13 @@ function buildAiModelRow({ initial, putSettings, putSettingsDebounced, debounce,
     if (!select.value) return;
     // Engine-only mode holds engine ids (analysis-engine pin); otherwise
     // LLM model ids.
-    if (isAiOn()) putSettings({ [AI_MODEL_KEY]: select.value });
-    else putSettings({ [ANALYSIS_ENGINE_KEY]: select.value });
+    if (isAiOn()) {
+      putSettings({ [AI_MODEL_KEY]: select.value });
+    } else {
+      // kept current so an engine-list refresh re-selects it
+      initial[ANALYSIS_ENGINE_KEY] = select.value;
+      putSettings({ [ANALYSIS_ENGINE_KEY]: select.value });
+    }
   });
   field.append(label, select, input);
 
@@ -375,6 +380,9 @@ function buildAiCapRows({ initial, debounce, putSettings }) {
 // visibility/lockout/model-routing across rows (applyAiProviderVisibility,
 // applyAiEnabledLockout, refreshModelRow, syncThinkingOptions).
 export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngineId, putSettings, putSettingsDebounced, debounce }) {
+  // setEngines() swaps these when the Engines tab adds or removes one.
+  let engines = engineList;
+  let activeId = activeEngineId;
   // Flat layout per spec: master toggle + provider + model + key/url, then
   // thinking + tunables (round/depth caps) as flat fields.
   const tab = document.createElement("wa-tab");
@@ -442,7 +450,7 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
   // MultiPV (multipv_max from the engines listing). Takes the engine id:
   // a wa-select reads back null while the dialog is still detached.
   function syncLinesVisibility(engineId = null) {
-    const engine = !isAiOn() && engineList.find((e) => e.id === engineId);
+    const engine = !isAiOn() && engines.find((e) => e.id === engineId);
     aiLinesInput.style.display = engine?.multipv_max > MULTIPV_SINGLE_LINE ? "" : "none";
   }
   aiModelSelect.addEventListener("change", () => syncLinesVisibility(aiModelSelect.value));
@@ -475,7 +483,7 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
   function showEngineSelect() {
     aiModelLabel.textContent = "Engine";
     aiModelSelect.replaceChildren();
-    for (const e of engineList) {
+    for (const e of engines) {
       const opt = document.createElement("wa-option");
       opt.value = e.id;
       opt.textContent = e.name;
@@ -483,11 +491,11 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
     }
     // Pinned id may name a deleted engine; ignore it unless it still
     // exists or wa-select drops the value and renders blank.
-    const has = (id) => engineList.some((e) => e.id === id);
+    const has = (id) => engines.some((e) => e.id === id);
     const pinnedId = initial[ANALYSIS_ENGINE_KEY] || "";
     const engineId = (has(pinnedId) && pinnedId)
-      || (has(activeEngineId) && activeEngineId)
-      || (engineList[0]?.id || "");
+      || (has(activeId) && activeId)
+      || (engines[0]?.id || "");
     aiModelSelect.value = engineId;
     aiModelSelect.style.display = "";
     aiModelInput.style.display = "none";
@@ -607,5 +615,11 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
   syncThinkingOptions();
   applyAiEnabledLockout();
 
-  return { tab, panel, mount: refreshModelRow };
+  function setEngines(list, selectedId) {
+    engines = list;
+    activeId = selectedId;
+    if (!isAiOn()) showEngineSelect();
+  }
+
+  return { tab, panel, mount: refreshModelRow, setEngines };
 }

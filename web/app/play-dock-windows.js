@@ -1433,7 +1433,7 @@ function buildEvalBarBody(_events, { setOff }) {
     if (bar.el.classList.contains(EVAL_EMPTY_CLASS) !== wasEmpty) syncDockVisibility();
   };
   evalBarApi = {
-    setSamples: (items, engineIsWhite) => syncIfFlipped(() => bar.setSamples(items, engineIsWhite)),
+    setSamples: (items, cursor) => syncIfFlipped(() => bar.setSamples(items, cursor)),
     clear: () => syncIfFlipped(() => bar.clear()),
   };
   setOff(() => { evalBarApi = null; bar.dispose(); });

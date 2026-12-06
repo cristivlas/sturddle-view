@@ -2697,7 +2697,13 @@ class HumanVsEngine:
         if self._viewing:
             moves_san = self._view_moves_san()
             view_payload = self._view_payload()
-            eval_history = None  # view mode ships eval per-cursor in view_payload
+            # Whole game's evals (white POV) for the eval strip; the gauge
+            # reads the cursor's eval from view_payload.
+            eval_history = (
+                self._view_eval_history[:len(self._view_full_moves)]
+                if self._view_eval_history is not None
+                else None
+            )
         else:
             moves_san = _moves_san(self._board, self._start_fen)
             view_payload = None
