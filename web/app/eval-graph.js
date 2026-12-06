@@ -28,6 +28,8 @@ const COLOR_WHITE_BAR = "#e8e8e8";
 const COLOR_BLACK_BAR = "#111";
 const COLOR_BLACK_BAR_EDGE = "#777"; // outline so black bars read on dark bg
 const COLOR_MIDLINE = "#555";
+// Play strip with both sides' evals: narrower bars.
+const BOTH_SIDES_BAR_PX = 12;
 // Play strip background tint: top half (engine's color, since positive =
 // engine ahead) / bottom half (opponent's color).
 const COLOR_HALF_WHITE = "rgba(255, 255, 255, 0.08)";
@@ -198,10 +200,10 @@ export const EVAL_EMPTY_CLASS = "eval-empty";
 // current height (so it tracks layout reflow). One side only (a live
 // game: the engine's plies): accent fill, background tinted top/bottom
 // for that side/the other. Both sides (e.g. an engine-vs-engine PGN):
-// fill marks the mover, light = white, dark outlined = black. Bars have
-// fixed width; when the game outgrows the strip it scrolls, sticking to
-// the newest ply unless scrolled away -- in view mode, following the
-// cursor's bar instead.
+// narrower bars, fill marks the mover (light = white, dark outlined =
+// black). Bars have fixed width; when the game outgrows the strip it
+// scrolls, sticking to the newest ply unless scrolled away -- in view
+// mode, following the cursor's bar instead.
 export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {}) {
   let samples = []; // [{frac (mover POV, see evalFrac), w: moverIsWhite, label, ply}]
   let bothSides = false;
@@ -219,7 +221,8 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
   const barFill = getComputedStyle(document.documentElement)
     .getPropertyValue("--accent-line").trim() || COLOR_WHITE_BAR;
 
-  const barAt = (offsetX) => samples[Math.floor(offsetX / BAR_THICKNESS_PX)];
+  const pitch = () => (bothSides ? BOTH_SIDES_BAR_PX : BAR_THICKNESS_PX);
+  const barAt = (offsetX) => samples[Math.floor(offsetX / pitch())];
 
   // Hovered bar's score as a native tooltip. offsetX is in canvas CSS
   // pixels (= draw space), so it's scroll-independent.
@@ -242,7 +245,8 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
   const draw = rafCoalesce(() => {
     const h = el.clientHeight;
     if (!h) return;
-    const w = Math.max(el.clientWidth, samples.length * BAR_THICKNESS_PX);
+    const p = pitch();
+    const w = Math.max(el.clientWidth, samples.length * p);
     const pinned = isPinnedToRight(el, AUTOSCROLL_SLACK_ROW_PX);
     resizeCanvasForDpr(canvas, ctx, w, h);
     canvas.style.width = `${w}px`;
@@ -257,11 +261,11 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
     }
     ctx.fillStyle = COLOR_MIDLINE;
     ctx.fillRect(0, Math.round(mid) - 0.5, w, 1);
-    const bw = BAR_THICKNESS_PX - BAR_GAP_PX;
+    const bw = p - BAR_GAP_PX;
     for (let i = 0; i < samples.length; i++) {
       const s = samples[i];
       const bl = Math.max(BAR_MIN_LEN_PX, Math.abs(s.frac) * (mid - 1));
-      const x = i * BAR_THICKNESS_PX;
+      const x = i * p;
       const y = s.frac >= 0 ? mid - bl : mid; // grow up when mover is ahead
       if (!bothSides) {
         ctx.fillStyle = barFill;
@@ -294,10 +298,11 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
       el.scrollLeft = 0;
       return;
     }
-    const x = i * BAR_THICKNESS_PX;
+    const p = pitch();
+    const x = i * p;
     if (x < el.scrollLeft) el.scrollLeft = x;
-    else if (x + BAR_THICKNESS_PX > el.scrollLeft + el.clientWidth) {
-      el.scrollLeft = x + BAR_THICKNESS_PX - el.clientWidth;
+    else if (x + p > el.scrollLeft + el.clientWidth) {
+      el.scrollLeft = x + p - el.clientWidth;
     }
   }
 
@@ -312,10 +317,14 @@ export function createEvalBar({ onBarClick = null, isBarNavigable = null } = {})
       if (frac == null) continue;
       next.push({ frac, w: !!moverWhite, label: fmtScore(score, { signed: true }), ply });
     }
-    if (next.length > samples.length || cursor !== cursorPly) snapScroll = true;
+    const nextBothSides = next.some((s) => s.w) && next.some((s) => !s.w);
+    // a bothSides flip changes the bar pitch: old scroll offsets are stale
+    if (next.length > samples.length || cursor !== cursorPly || nextBothSides !== bothSides) {
+      snapScroll = true;
+    }
     samples = next;
     cursorPly = cursor;
-    bothSides = samples.some((s) => s.w) && samples.some((s) => !s.w);
+    bothSides = nextBothSides;
     el.classList.toggle(EVAL_EMPTY_CLASS, samples.length === 0);
     if (rig.isVisible()) draw();
   }
