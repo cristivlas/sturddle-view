@@ -125,7 +125,8 @@ function makeIntInput({ initial, debounce, putSettings }, key, label, { min, max
 }
 
 // The model select's options: the provider's list, plus the saved model if
-// the list lacks it; the saved model is selected (else the first).
+// the list lacks it; the saved model is selected (else the first), and
+// returned.
 function setModelOptions(select, models, current) {
   const list = current && !models.includes(current) ? [current, ...models] : models;
   select.replaceChildren(...list.map((m) => {
@@ -134,7 +135,9 @@ function setModelOptions(select, models, current) {
     opt.textContent = m;
     return opt;
   }));
-  select.value = current || (list[0] || "");
+  const value = current || list[0] || "";
+  select.value = value;
+  return value;
 }
 
 // Model row, dual-purpose by provider:
@@ -163,6 +166,7 @@ function buildAiModelRow({ initial, putSettings, putSettingsDebounced, debounce,
   input.style.display = "none";
   setModelOptions(select, [], input.value);
   input.addEventListener("input", () => {
+    initial[AI_MODEL_KEY] = input.value;
     putSettingsDebounced({ [AI_MODEL_KEY]: input.value });
   });
   select.addEventListener("change", () => {
@@ -170,6 +174,8 @@ function buildAiModelRow({ initial, putSettings, putSettingsDebounced, debounce,
     // Engine-only mode holds engine ids (analysis-engine pin); otherwise
     // LLM model ids.
     if (isAiOn()) {
+      // kept current so a models refresh re-selects it
+      initial[AI_MODEL_KEY] = select.value;
       putSettings({ [AI_MODEL_KEY]: select.value });
     } else {
       // kept current so an engine-list refresh re-selects it
@@ -469,7 +475,13 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
 
   function showModelSelect(models) {
     aiModelLabel.textContent = "Model";
-    setModelOptions(aiModelSelect, models, initial[AI_MODEL_KEY] || "");
+    const shown = setModelOptions(aiModelSelect, models, initial[AI_MODEL_KEY] || "");
+    // nothing saved: save the model the select shows -- setting its value
+    // fires no change event
+    if (!initial[AI_MODEL_KEY] && shown) {
+      initial[AI_MODEL_KEY] = shown;
+      putSettings({ [AI_MODEL_KEY]: shown });
+    }
     aiModelSelect.style.display = "";
     aiModelInput.style.display = "none";
     syncLinesVisibility();
