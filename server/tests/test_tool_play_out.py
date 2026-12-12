@@ -172,7 +172,10 @@ async def test_live_position_search_is_reported_before_it_runs(monkeypatch):
         await _step(tool, "e4, aim d4", "Nf3")
 
     best = tools_engine.PROGRESS_ENGINE_BEST
-    depth = min(tools_engine.PLAY_OUT_DEPTH, tools_engine.MAX_DEPTH)
+    # e4 is quiet: searched past the play-out depth
+    depth = min(
+        tools_engine.PLAY_OUT_DEPTH + tools_engine.QUIET_EXTRA_DEPTH, tools_engine.MAX_DEPTH,
+    )
     assert log[:first] == [
         (best, {"depth": depth}),
         (epd_after(), None),

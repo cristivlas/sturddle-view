@@ -24,13 +24,13 @@ except ImportError:  # optional: uvicorn falls back to its websockets impl
 
 from . import APP_NAME, __version__, is_windows
 from .auth import (
-    AUTH_COOKIE,
     AUTH_PATH,
     AUTH_ROLE_PATH,
     AUTH_TOKEN_PARAM,
     INVALID_TOKEN_DETAIL,
     ROLE_HOST,
     ROLE_REMOTE,
+    auth_cookie,
     connection_role,
     origin_ok,
     require_token,
@@ -47,6 +47,7 @@ from .api import tournaments as tournaments_api
 from .api import wallpaper as wallpaper_api
 from .api import ws as ws_api
 from .api._ai_kick import ai_coordinator, live_playbook
+from .chess.board import PLIES_PER_MOVE
 from .config import (
     LOOPBACK_HOST,
     PROVIDER_ANTHROPIC,
@@ -60,6 +61,7 @@ from .engines import EngineRegistry, resolve_analysis, resolve_selected
 from .env_utils import env_int
 from .events import EVT_REMOTE_CONNECTED, Event, EventBus
 from .llm import CannedProvider, LLMProvider, ToolRegistry
+from .llm.prompts import PLAYED_BLUNDER_NOTE
 from .llm.anthropic import AnthropicProvider
 from .llm.gemini import DEFAULT_BASE_URL as _DEFAULT_GEMINI_BASE_URL, GeminiProvider
 from .llm.ollama import DEFAULT_BASE_URL as _DEFAULT_OLLAMA_BASE_URL, OllamaProvider
@@ -92,6 +94,7 @@ from .play.tools_engine import (
     TEST_AIM_TOOL_SPEC,
     TOP_MOVES_TOOL_SPEC,
     VALIDATE_MOVE_TOOL_SPEC,
+    PlayedGame,
     PlayOutRecord,
     SearchCache,
     analyze_tool_spec,
@@ -106,6 +109,8 @@ from .play.tools_engine import (
     make_test_aim_tool,
     make_top_moves_tool,
     make_validate_move_tool,
+    played_blunder,
+    refutation_san,
 )
 from .play.tools_openings import (
     RELATED_OPENINGS_TOOL_SPEC,
@@ -541,7 +546,7 @@ def create_app(
             # from /auth) carry it. Strict breaks the handshake in some
             # embedded webviews.
             resp.set_cookie(
-                AUTH_COOKIE,
+                auth_cookie(request),
                 token,
                 httponly=True,
                 samesite="lax",
@@ -620,6 +625,22 @@ def _setup_ai(app: FastAPI) -> None:
         if coord is not None:
             coord.note_openings(openings)
 
+    # Viewed game: the move played from the live position and the reply,
+    # with the PGN's evals; feeds the blunder check.
+    def _ai_game_provider() -> PlayedGame | None:
+        hve = live_hve(app.state)
+        board = hve.current_board() if hve else None
+        if board is None:
+            return None
+        ply = len(board.move_stack)
+        move = hve.view_move_at(ply)
+        if move is None:
+            return None
+        return PlayedGame(
+            move, hve.view_move_at(ply + 1),
+            hve.view_eval_at(ply), hve.view_eval_at(ply + PLIES_PER_MOVE),
+        )
+
     # Side-to-move Situation for recommend_move's repetition veto: the pick
     # under check is the mover's, whichever persona asked for it.
     def _ai_situation_provider():
@@ -634,6 +655,17 @@ def _setup_ai(app: FastAPI) -> None:
     # The narrator's play_out lines and first moves this turn: recommend_move
     # takes only a played-out move. The coordinator clears it at turn start.
     ai_play_out_record = PlayOutRecord()
+
+    # Viewed game: a move played that the PGN shows as a blunder is left out
+    # of every search this turn, and the commentator is told so.
+    def _ai_turn_prep() -> str | None:
+        board = _ai_board_provider()
+        game = _ai_game_provider()
+        blunder = played_blunder(board, game) if board is not None else None
+        if blunder is None:
+            return None
+        ai_search_cache.refute(board, game.move, blunder)
+        return PLAYED_BLUNDER_NOTE.format(line=refutation_san(board, blunder))
 
     # Narrator/verifier split (docs/ai-analysis-spec.md): the narrator
     # plays its ideas out, delegates and recommends, but never gets a free
@@ -709,6 +741,7 @@ def _setup_ai(app: FastAPI) -> None:
             situation_provider=_ai_situation_provider,
             play_out_record=ai_play_out_record,
             fallback_provider=_ai_fallback_provider,
+            game_provider=_ai_game_provider,
         ),
     )
     # play_out: the narrator plays its ideas out against the engine's
@@ -833,6 +866,7 @@ def _setup_ai(app: FastAPI) -> None:
         search_cache=ai_search_cache,
         book_provider=_ai_book_provider,
         play_out_record=ai_play_out_record,
+        turn_prep=_ai_turn_prep,
     )
     # Register `delegate` last: it dispatches to the coordinator's verifier
     # sub-run, so the coordinator must exist first.

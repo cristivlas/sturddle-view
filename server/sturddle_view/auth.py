@@ -36,10 +36,17 @@ AUTH_DISABLED_LAN_WARNING = (
 )
 
 
+def auth_cookie(conn: HTTPConnection) -> str:
+    """The auth cookie's name for the port `conn` came in on. Browsers share
+    cookies across ports, so servers on one host each need their own."""
+    port = conn.url.port
+    return f"{AUTH_COOKIE}_{port}" if port else AUTH_COOKIE
+
+
 def presented_token(conn: HTTPConnection) -> str | None:
     """Candidate token from cookie (browser) or Authorization: Bearer (CLI).
     Works for both Request and WebSocket."""
-    cookie = conn.cookies.get(AUTH_COOKIE)
+    cookie = conn.cookies.get(auth_cookie(conn))
     if cookie:
         return cookie
     auth = conn.headers.get("authorization", "")

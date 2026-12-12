@@ -243,7 +243,7 @@ Two shared-secret tokens, each generated at startup via
 `secrets.token_urlsafe(24)` and never persisted (see
 [Token scopes](#token-scopes)). A token is presented two ways:
 
-- **Cookie** (`sv_auth`, `HttpOnly`, `SameSite=Lax`, `Secure` when TLS is
+- **Cookie** (`sv_auth_<port>`, `HttpOnly`, `SameSite=Lax`, `Secure` when TLS is
   on). Set by a one-shot `GET /auth?token=<secret>` handshake that
   validates the token and 303s to `/ui/`. The token never appears in the
   rendered page URL, browser history, or `Referer` headers.

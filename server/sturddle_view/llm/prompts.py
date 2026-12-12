@@ -126,6 +126,11 @@ SYSTEM_PROMPT_RULES = _RULES_HEADER + _NARRATOR_RULES + _SHARED_RULES
 VERIFIER_PROMPT_RULES = _RULES_HEADER + _VERIFIER_OUTPUT_RULE + _SHARED_RULES
 
 
+# Appended to the commentator's message when the PGN shows the move played
+# is a blunder.
+PLAYED_BLUNDER_NOTE = "The move played is a blunder: {line} refutes it."
+
+
 # Shared clauses both addenda spell out verbatim. The "silent tools"
 # rule wraps a per-persona middle (what the audience sees); the
 # report_line rule and the ideas workflow are identical for both.
@@ -185,7 +190,8 @@ COMMENTATOR_ADDENDUM = (
     "person, annotator voice. Identify critical moments -- blunders, missed "
     "tactics, turning points -- and contrast plays with stronger "
     "alternatives. Keep prose at or before the position under review -- "
-    "don't name moves or pieces from later in the game. Any `Pre-game note` "
+    "don't name moves or pieces from later in the game, save a refutation "
+    "the user message names. Any `Pre-game note` "
     "or `Annotations` in the user message are the original author's notes -- "
     "weigh them critically, verify with tools, form your own conclusions. Do "
     "not parrot or restate them. They may quote hypothetical lines and "

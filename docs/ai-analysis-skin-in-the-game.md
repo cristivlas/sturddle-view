@@ -149,6 +149,8 @@ against the engine and is scored on the result.
    SV_AI_PLAY_OUT_MAX_MOVES (default 2) of the model's own moves per
    idea. Searches at SV_AI_PLAY_OUT_DEPTH (default 14): many per turn,
    so shallower than recommend_move's check, which stays the referee.
+   A quiet move searches SV_AI_QUIET_EXTRA_DEPTH (default 6) deeper.
+   recommend_move never takes a blunder (see Blunder check below).
    One search per ply (the post-move search yields the reply, the
    post-reply search the next eval-before). Ideas are independent, so
    steps of different ideas can share a round. This is the "skin in the game": the idea is
@@ -262,6 +264,19 @@ against the engine and is scored on the result.
    the first future move number first, then blanked, so prose about a
    line's end position is never checked against the live board. A move
    in no returned line is still flagged.
+
+## Blunder check
+
+A move that costs more than SV_AI_BLUNDER_DROP (default 0.3) in winning
+chances against the best other move is a blunder (Lichess's curve: a
+decided position's eval swings without anything being lost), as is a
+forced mate given up for under +7 or walked into from above -7. The move
+played in a viewed game is judged by the PGN's evals: before it against
+after the reply (the same engine's in a two-engine PGN). Any other move,
+or that one without those evals, gets a mate-in-one check, then searches
+of it and the best other move, each re-run SV_AI_LINE_CHECKS (default 2)
+full moves down its line. A blunder is left out of every search from the
+position for the turn and never recommended.
 
 ## Open questions for review
 

@@ -152,7 +152,10 @@ source; check the file when a precise value matters.
 | `SV_AI_FALLBACK_ROUNDS_LEFT` | `2` | Rounds left when a narrator with no accepted pick but a played-out move is told to submit now; `recommend_move` then takes the best played-out move unconditionally (flagged `weaker_than_best` when dominated). | `server/sturddle_view/play/ai_analysis.py` |
 | `SV_AI_ANALYZE_MAX_DEPTH` | `30` | `analyze`/`top_moves` per-call depth cap; caller's `depth` clamped down. Searches are depth-only (no time limit) for determinism. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_SEARCH_DEPTH` | `20` | Default depth of `analyze`/`top_moves`/`recommend_move` searches when the model gives none. | `server/sturddle_view/play/tools_engine.py` |
-| `SV_AI_PLAY_OUT_DEPTH` | `14` | Depth of every `play_out` and `test_aim` search (many per turn); `recommend_move` keeps its own floor. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_PLAY_OUT_DEPTH` | `14` | Depth of every `play_out` and `test_aim` search (many per turn; `play_out` adds `SV_AI_QUIET_EXTRA_DEPTH` after a quiet move); `recommend_move` keeps its own floor. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_QUIET_EXTRA_DEPTH` | `6` | Extra plies for a `play_out` search after a quiet move. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_LINE_CHECKS` | `2` | Full moves the blunder check re-searches down a line. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_BLUNDER_DROP` | `0.3` | Winning chances (-1..1) a move may lose against the best other move before it counts as a blunder. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_MAX_IDEAS` | `3` | Ideas `play_out` takes per turn; a new idea past it is refused until a rejected submit opens one more. | `server/sturddle_view/play/play_out_caps.py` |
 | `SV_AI_PLAY_OUT_MAX_MOVES` | `2` | The model's own moves per `play_out` idea. | `server/sturddle_view/play/play_out_caps.py` |
 | `SV_AI_MIN_DEPTH` | `10` | `analyze`/`top_moves` per-call depth floor; caller's `depth` clamped up (then capped at `SV_AI_ANALYZE_MAX_DEPTH` if lower). Shallow searches rank candidates poorly. | `server/sturddle_view/play/tools_engine.py` |
