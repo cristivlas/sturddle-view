@@ -24,13 +24,13 @@ except ImportError:  # optional: uvicorn falls back to its websockets impl
 
 from . import APP_NAME, __version__, is_windows
 from .auth import (
-    AUTH_COOKIE,
     AUTH_PATH,
     AUTH_ROLE_PATH,
     AUTH_TOKEN_PARAM,
     INVALID_TOKEN_DETAIL,
     ROLE_HOST,
     ROLE_REMOTE,
+    auth_cookie,
     connection_role,
     origin_ok,
     require_token,
@@ -547,7 +547,7 @@ def create_app(
             # from /auth) carry it. Strict breaks the handshake in some
             # embedded webviews.
             resp.set_cookie(
-                AUTH_COOKIE,
+                auth_cookie(request),
                 token,
                 httponly=True,
                 samesite="lax",
