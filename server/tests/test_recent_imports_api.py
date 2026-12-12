@@ -62,6 +62,30 @@ def test_import_records_recent(client):
     assert body["summary"]
 
 
+def test_import_land_at_end_puts_cursor_on_last_ply(client):
+    r = client.post("/game/import", json={"format": "pgn", "text": SAMPLE_PGN_A, "land_at_end": True})
+    assert r.status_code == 200, r.text
+    assert client.app.state.hve._view_cursor == 2
+
+
+def test_import_rejects_non_bool_land_at_end(client):
+    r = client.post("/game/import", json={"format": "pgn", "text": SAMPLE_PGN_A, "land_at_end": 1})
+    assert r.status_code == 400, r.text
+
+
+def test_import_rejects_land_at_end_with_land_at_ply(client):
+    r = client.post("/game/import", json={
+        "format": "pgn", "text": SAMPLE_PGN_A, "land_at_end": True, "land_at_ply": 1,
+    })
+    assert r.status_code == 400, r.text
+
+
+def test_import_lands_at_start_by_default(client):
+    r = client.post("/game/import", json={"format": "pgn", "text": SAMPLE_PGN_A})
+    assert r.status_code == 200, r.text
+    assert client.app.state.hve._view_cursor == 0
+
+
 def test_import_dedupes_by_hash(client):
     r1 = client.post("/game/import", json={"format": "pgn", "text": SAMPLE_PGN_A})
     r2 = client.post("/game/import", json={"format": "pgn", "text": SAMPLE_PGN_A})
