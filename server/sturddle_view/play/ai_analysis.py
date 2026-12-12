@@ -138,6 +138,9 @@ from .tools_openings import BookProvider
 BoardProvider = Callable[[], chess.Board | None]
 # End-of-turn verifier; returns payload for ai_recommendation, or None.
 RecommendVerifier = Callable[[chess.Move, int | None, CancelToken], Awaitable[dict | None]]
+# Runs at turn start, once the search cache is fresh; what it returns is
+# appended to the opening user message.
+TurnPrep = Callable[[], str | None]
 
 
 log = logging.getLogger(__name__)
@@ -1261,6 +1264,7 @@ class AIAnalysisCoordinator:
         search_cache: SearchCache | None = None,
         book_provider: BookProvider | None = None,
         play_out_record: PlayOutRecord | None = None,
+        turn_prep: TurnPrep | None = None,
     ) -> None:
         self._bus = bus
         # Default provider for callers that don't supply one per turn.
@@ -1286,6 +1290,7 @@ class AIAnalysisCoordinator:
         # play_out and recommend_move tools. Cleared at turn start like the
         # search cache. None when the tools aren't wired (tests).
         self._play_out_record = play_out_record
+        self._turn_prep = turn_prep
         # True once the turn fell back (see _maybe_fall_back); read by
         # recommend_move through turn_fallback(). False outside a turn.
         self._turn_fallback: bool = False
@@ -1389,6 +1394,16 @@ class AIAnalysisCoordinator:
             self._task = asyncio.current_task()
             self._cancel_token = CancelToken()
             self._active_provider = active
+            # New turn -> the live position has moved; stale searches must
+            # not satisfy this turn's requests.
+            if self._search_cache is not None:
+                self._search_cache.clear()
+            if self._play_out_record is not None:
+                self._play_out_record.clear()
+            if self._turn_prep is not None:
+                note = self._turn_prep()
+                if note:
+                    opening_user_content += note + "\n"
             # turn_context grounds verifier sub-runs. Strip the narrator-only
             # steers: opening steers name tools the verifier registry lacks,
             # the playbook line is strategy prose that would only bias it.
@@ -1407,12 +1422,6 @@ class AIAnalysisCoordinator:
             self._replay_buffer = []
             self._turn_usage = None
             self._turn_clock.start()
-            # New turn -> the live position has moved; stale searches must
-            # not satisfy this turn's requests.
-            if self._search_cache is not None:
-                self._search_cache.clear()
-            if self._play_out_record is not None:
-                self._play_out_record.clear()
             self._turn_fallback = False
             messages: list[Message] = [{"role": "user", "content": opening_user_content}]
             tool_schemas = self._registry.schemas() or None

@@ -35,10 +35,10 @@ from .scripted_search import epd_after, scripted_search
 
 
 _TURN_CONTEXT = f"Current position (FEN): {chess.STARTING_FEN}\nSide to move: white\n"
-# e4 is played out and dominated (the engine's d4 is 280cp better): only
-# the fallback accepts it.
+# e4 is played out and dominated (the engine's d4 is 60cp better, short
+# of a blunder): only the fallback accepts it.
 _SCRIPT = {
-    (epd_after(), None): (300, ["d2d4"]),
+    (epd_after(), None): (80, ["d2d4"]),
     (epd_after(), "e2e4"): (20, ["e2e4"]),
 }
 

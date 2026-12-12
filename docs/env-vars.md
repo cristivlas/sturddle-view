@@ -153,6 +153,9 @@ source; check the file when a precise value matters.
 | `SV_AI_ANALYZE_MAX_DEPTH` | `30` | `analyze`/`top_moves` per-call depth cap; caller's `depth` clamped down. Searches are depth-only (no time limit) for determinism. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_SEARCH_DEPTH` | `20` | Default depth of `analyze`/`top_moves`/`recommend_move` searches when the model gives none. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_PLAY_OUT_DEPTH` | `14` | Depth of every `play_out` and `test_aim` search (many per turn); `recommend_move` keeps its own floor. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_QUIET_EXTRA_DEPTH` | `6` | Extra plies for `play_out`/`recommend_move` searches after a quiet move. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_LINE_CHECKS` | `2` | Full moves the blunder check re-searches down a line. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_BLUNDER_MARGIN` | `100` | cp a move may trail the best other move before it counts as a blunder. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_MAX_IDEAS` | `3` | Ideas `play_out` takes per turn; a new idea past it is refused until a rejected submit opens one more. | `server/sturddle_view/play/play_out_caps.py` |
 | `SV_AI_PLAY_OUT_MAX_MOVES` | `2` | The model's own moves per `play_out` idea. | `server/sturddle_view/play/play_out_caps.py` |
 | `SV_AI_MIN_DEPTH` | `10` | `analyze`/`top_moves` per-call depth floor; caller's `depth` clamped up (then capped at `SV_AI_ANALYZE_MAX_DEPTH` if lower). Shallow searches rank candidates poorly. | `server/sturddle_view/play/tools_engine.py` |

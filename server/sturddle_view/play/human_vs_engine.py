@@ -676,6 +676,11 @@ class HumanVsEngine:
             matchers=default_catalog().matchers,
         )
 
+    def view_eval_at(self, ply: int) -> dict | None:
+        """The viewed game's recorded white-POV eval of the position at
+        `ply`; None when it has none."""
+        return _ply_entry(self._view_eval_history, ply)
+
     def _position_eval(self) -> dict | None:
         """White-POV eval dict ({cp} or {mate}) for the position under
         review: the viewed game's eval at the cursor, else the live game's

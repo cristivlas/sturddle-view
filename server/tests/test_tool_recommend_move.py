@@ -120,11 +120,11 @@ async def test_winning_mate_accepted_even_when_engine_mates_faster(tmp_path: Pat
 @pytest.mark.asyncio
 async def test_dominated_candidate_rejected(tmp_path: Path):
     # Candidate (g1f3) scores +10 cp; engine's free best (e2e4) scores
-    # +300 cp -- beats by 290, well over the default 20cp margin. Reject,
-    # without naming the stronger move.
+    # +80 cp -- beats by 70, over the default 20cp margin but short of a
+    # blunder. Reject, without naming the stronger move.
     engine_path = _make_free_vs_restricted_fake(
         tmp_path, "rm_reject",
-        free_info="info depth 20 score cp 300 nodes 100 time 10 pv e2e4",
+        free_info="info depth 20 score cp 80 nodes 100 time 10 pv e2e4",
         restricted_info="info depth 20 score cp 10 nodes 100 time 10 pv g1f3",
     )
     board = chess.Board()
@@ -134,7 +134,7 @@ async def test_dominated_candidate_rejected(tmp_path: Path):
     assert "stronger move exists" in out["reason"]
     assert "e4" not in out["reason"]
     assert "engine_best_san" not in out and "engine_best_move" not in out
-    assert out["engine_best_score"]["score_cp"] == 300
+    assert out["engine_best_score"]["score_cp"] == 80
 
 
 @pytest.mark.asyncio
@@ -185,8 +185,12 @@ async def test_shallow_request_floored_to_verification_depth(monkeypatch):
         lambda: None, bus=EventBus(), board_provider=lambda: board,
     )
     await tool({"move": "Nf3", "depth": 5}, cancel_token=CancelToken())
-    # Both searches (free + candidate) floored to the default 25.
-    assert seen_depths == [25, 25], seen_depths
+    # Both searches (free + candidate) floored to the verification depth,
+    # plus the quiet-move extra for Nf3, clamped to the max.
+    quiet = min(
+        tools_engine.VERIFICATION_DEPTH + tools_engine.QUIET_EXTRA_DEPTH, tools_engine.MAX_DEPTH,
+    )
+    assert seen_depths == [quiet, quiet], seen_depths
 
 
 @pytest.mark.asyncio
@@ -201,7 +205,7 @@ async def test_shared_cache_makes_free_best_stable_across_calls(monkeypatch):
 
     async def fake_search(engine_launcher, board, limit, *, root_moves=None, **kw):
         if root_moves:  # candidate-restricted (Search B): score the move low
-            return {"depth": limit.depth, "score": _cp(10), "pv": list(root_moves)}, False
+            return {"depth": limit.depth, "score": _cp(10), "pv": root_moves[:1]}, False
         # Free best (Search A): non-deterministic across calls -- but cached.
         uci = flipping_best[min(free_calls["n"], 1)]
         free_calls["n"] += 1
@@ -333,7 +337,7 @@ def _scripted_search(free_uci: str, free_cp: int, restricted_cp: int, searches: 
         searches.append(root_moves)
         if root_moves:
             return {
-                "depth": limit.depth, "score": _cp(restricted_cp), "pv": list(root_moves),
+                "depth": limit.depth, "score": _cp(restricted_cp), "pv": root_moves[:1],
             }, False
         return {
             "depth": limit.depth, "score": _cp(free_cp), "pv": [chess.Move.from_uci(free_uci)],
@@ -424,7 +428,7 @@ async def test_fallback_replaces_an_unplayed_move_with_the_best_played_out(monke
 async def test_fallback_accepts_a_dominated_move_flagged(monkeypatch):
     searches: list = []
     monkeypatch.setattr(
-        tools_engine, "_run_one_search", _scripted_search("e2e4", 300, 10, searches),
+        tools_engine, "_run_one_search", _scripted_search("e2e4", 80, 10, searches),
     )
     out = await _gated_tool(_record((_NF3, 10)), fallback=True)(
         {"move": "Nf3"}, cancel_token=CancelToken(),

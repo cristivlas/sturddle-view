@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Sequence
 
 import chess
 import chess.engine
@@ -24,7 +24,7 @@ import chess.engine
 from ..chess.board import PLIES_PER_MOVE
 from ..chess.engine_info import serialize_info
 from ..chess.results import SIDE_BLACK, SIDE_WHITE
-from ..chess.score import SCORE_MATE
+from ..chess.score import SCORE_CP, SCORE_MATE
 from ..config import (
     AI_ANALYZE_MAX_DEPTH_KEY,
     AI_VERIFICATION_DEPTH_KEY,
@@ -59,6 +59,7 @@ from .engine_supervisor import EngineSupervisor
 from .play_out_caps import MAX_IDEAS, PLAY_OUT_MAX_MOVES
 from .playbook import Situation
 from .playbook_tags import AHEAD_MARGINS
+from .sacrifices import PIECE_VALUES_CP, static_exchange
 from .tactics import all_forks, all_pins, piece_label
 
 
@@ -107,6 +108,23 @@ VERIFIER_MAX_REPLIES = env_int(
 # than the final recommend_move check, which stays the referee.
 _DEFAULT_PLAY_OUT_DEPTH = 14
 PLAY_OUT_DEPTH = env_int("SV_AI_PLAY_OUT_DEPTH", _DEFAULT_PLAY_OUT_DEPTH, min_value=1)
+
+# Extra plies for a search after a quiet move (no capture, check or
+# promotion): what punishes it is a quiet threat the search finds late,
+# not a recapture quiescence resolves. Still clamped to the max depth.
+_DEFAULT_QUIET_EXTRA_DEPTH = 6
+QUIET_EXTRA_DEPTH = env_int("SV_AI_QUIET_EXTRA_DEPTH", _DEFAULT_QUIET_EXTRA_DEPTH, min_value=0)
+
+# The blunder check follows a searched line this many full moves further,
+# searching again each time: a refutation past the first search's horizon
+# shows up there.
+_DEFAULT_LINE_CHECKS = 2
+LINE_CHECKS = env_int("SV_AI_LINE_CHECKS", _DEFAULT_LINE_CHECKS, min_value=0)
+
+# Trailing the best other move by more than this (cp) is a blunder: left
+# out of every search from the position and never recommended.
+_DEFAULT_BLUNDER_MARGIN_CP = 100
+BLUNDER_MARGIN_CP = env_int("SV_AI_BLUNDER_MARGIN", _DEFAULT_BLUNDER_MARGIN_CP)
 
 # Centipawn stand-in for a mate score in eval-drop arithmetic.
 _MATE_SCORE_CP = 100_000
@@ -164,6 +182,46 @@ SituationProvider = Callable[[], Situation | None]
 # played-out move unconditionally.
 FallbackProvider = Callable[[], bool]
 AnalyzeTool = Callable[..., Awaitable[dict[str, Any]]]
+
+
+@dataclass(slots=True, frozen=True)
+class PlayedGame:
+    """A viewed game from the live position on: the moves played, and the
+    PGN's white-POV evals of the positions along them, the live one first
+    (None where none is recorded). Empty in live play."""
+    moves: Sequence[chess.Move] = ()
+    evals: Sequence[dict | None] = ()
+
+
+GameProvider = Callable[[], PlayedGame]
+
+
+def game_line(board: chess.Board, san_history: Sequence[str], plies: int) -> list[chess.Move]:
+    """Up to `plies` moves of `san_history` played from `board`, whose
+    move stack is the game's past; stops at the first unparsable move."""
+    scratch = board.copy()
+    out: list[chess.Move] = []
+    start = len(board.move_stack)
+    for san in san_history[start:start + plies]:
+        try:
+            move = scratch.parse_san(san)
+        except ValueError:
+            break
+        out.append(move)
+        scratch.push(move)
+    return out
+
+
+def _is_quiet(board: chess.Board, move: chess.Move) -> bool:
+    return not (board.is_capture(move) or move.promotion or board.gives_check(move))
+
+
+def _quiet_depth(board: chess.Board, move: chess.Move, depth: int, max_depth: int) -> int:
+    """`depth`, plus QUIET_EXTRA_DEPTH (clamped to `max_depth`) when `move`
+    is quiet."""
+    if not _is_quiet(board, move):
+        return depth
+    return max(depth, min(depth + QUIET_EXTRA_DEPTH, max_depth))
 
 
 def _settings(settings_provider: SettingsProvider | None):
@@ -641,10 +699,33 @@ class SearchCache:
         self._entries: dict[_SearchKey, tuple[int, chess.engine.InfoDict]] = {}
         # MultiPV searches: the search key plus the line count -> ranked lines.
         self._lines: dict[tuple[_SearchKey, int], tuple[int, list[chess.engine.InfoDict]]] = {}
+        # epd -> uci -> the refuted move's search (see refute).
+        self._refuted: dict[str, dict[str, chess.engine.InfoDict]] = {}
 
     def clear(self) -> None:
         self._entries = {}
         self._lines = {}
+        self._refuted = {}
+
+    def refute(self, board: chess.Board, move: chess.Move, info: chess.engine.InfoDict) -> None:
+        """Searches from `board` leave `move` out from now on; one of `move`
+        alone returns `info`."""
+        self._refuted.setdefault(board.epd(), {})[move.uci()] = info
+
+    def refuted(self, board: chess.Board, move: chess.Move) -> chess.engine.InfoDict | None:
+        return self._refuted.get(board.epd(), {}).get(move.uci())
+
+    def _split_refuted(
+        self, board: chess.Board, root_moves: list[chess.Move] | None,
+    ) -> tuple[list[chess.Move] | None, list[chess.engine.InfoDict]]:
+        """(root_moves less the refuted ones, the refuted searches asked for
+        by name). No root_moves means every legal move."""
+        refuted = self._refuted.get(board.epd())
+        if not refuted:
+            return root_moves, []
+        kept = [m for m in root_moves or board.legal_moves if m.uci() not in refuted]
+        named = [refuted[m.uci()] for m in root_moves or () if m.uci() in refuted]
+        return kept, named
 
     @staticmethod
     def _key(board: chess.Board, root_moves: list[chess.Move] | None) -> _SearchKey:
@@ -671,6 +752,9 @@ class SearchCache:
         requested depth; otherwise run the search and cache it if deeper than
         what's stored. Same return shape as _run_one_search. A reuse hit
         reports (info, cancelled=False)."""
+        root_moves, named = self._split_refuted(board, root_moves)
+        if named and not root_moves:
+            return named[0], False
         return await self._get_or_run(
             self._entries, self._key(board, root_moves), limit,
             lambda: _run_one_search(
@@ -696,8 +780,12 @@ class SearchCache:
         settings_provider: SettingsProvider | None = None,
     ) -> tuple[list[chess.engine.InfoDict], bool]:
         """get_or_search for a `multipv`-line search; returns the ranked
-        lines, best first (see _run_lines_search)."""
-        return await self._get_or_run(
+        lines, best first (see _run_lines_search). Refuted moves asked for
+        by name come last."""
+        root_moves, named = self._split_refuted(board, root_moves)
+        if named and not root_moves:
+            return named, False
+        lines, cancelled = await self._get_or_run(
             self._lines, (self._key(board, root_moves), multipv), limit,
             lambda: _run_lines_search(
                 engine_launcher, board, limit, multipv,
@@ -707,6 +795,7 @@ class SearchCache:
             lambda lines: lines,
             board=board, bus=bus, game_id=game_id, settings_provider=settings_provider,
         )
+        return lines + named, cancelled
 
     @staticmethod
     async def _get_or_run(
@@ -1366,6 +1455,10 @@ _NOT_PLAYED_OUT_REASON = (
     "Only a move you played out can be recommended: play it out with "
     "`play_out` first."
 )
+_BLUNDER_REASON = (
+    "{line} refutes it: a blunder. Play out another idea, then recommend "
+    "that move."
+)
 _STRONGER_EXISTS_REASON = (
     "A stronger move exists. Play out another idea to find it, then "
     "recommend that move."
@@ -1376,6 +1469,7 @@ _REPLACED_NOTE = (
     "the recommended move."
 )
 _WEAKER_NOTE = "A stronger move exists; present {san} as the practical choice."
+_BLUNDER_NOTE = "{orig} is a blunder; {san} is the recommended move."
 _WEAKER_THAN_BEST_KEY = "weaker_than_best"
 
 
@@ -1450,6 +1544,165 @@ async def _dominance_searches(
         return None
     await finish(_step_result(board, cand_info))
     return best_info, cand_info
+
+
+async def _line_checked(
+    cache: SearchCache,
+    engine_launcher: EngineLauncher,
+    board: chess.Board,
+    info: dict,
+    limit: chess.engine.Limit,
+    **search_kw,
+) -> tuple[dict, bool]:
+    """(info, cancelled): `info`, a search from `board`, rescored deeper down
+    its own line. LINE_CHECKS times the line advances a full move and is
+    searched again; the deepest search sets the score and the line."""
+    pv = info.get(_PV_KEY) or []
+    line, ahead = pv[:1], pv[1:]
+    node = board.copy(stack=False)
+    for move in line:
+        node.push(move)
+    for _ in range(LINE_CHECKS if line else 0):
+        if len(ahead) < PLIES_PER_MOVE:
+            break
+        for move in ahead[:PLIES_PER_MOVE]:
+            node.push(move)
+            line.append(move)
+        info, cancelled = await _position_search(cache, engine_launcher, node, limit, **search_kw)
+        if cancelled:
+            return info, True
+        ahead = info.get(_PV_KEY) or []
+    return {**info, _PV_KEY: [*line, *ahead]}, False
+
+
+def _pgn_score(entry: dict | None) -> chess.engine.PovScore | None:
+    """A recorded white-POV eval ({cp} or {mate}) as a PovScore."""
+    if entry is None:
+        return None
+    if SCORE_MATE in entry:
+        return chess.engine.PovScore(chess.engine.Mate(entry[SCORE_MATE]), chess.WHITE)
+    return chess.engine.PovScore(chess.engine.Cp(entry[SCORE_CP]), chess.WHITE)
+
+
+def _recorded_drop(
+    board: chess.Board, game: PlayedGame,
+) -> tuple[int, chess.engine.PovScore] | None:
+    """(the mover's eval drop, the eval after the reply) per the PGN: from
+    the better of the evals before and after the move played to the one
+    after the reply. None when the PGN records too little."""
+    if len(game.moves) < PLIES_PER_MOVE or len(game.evals) <= PLIES_PER_MOVE:
+        return None
+    *before, after = (_pgn_score(e) for e in game.evals[:PLIES_PER_MOVE + 1])
+    before_cp = [cp for cp in (_mover_cp(b, board.turn) for b in before) if cp is not None]
+    after_cp = _mover_cp(after, board.turn)
+    if after_cp is None or not before_cp:
+        return None
+    return max(before_cp) - after_cp, after
+
+
+def _captured_cp(board: chess.Board, move: chess.Move) -> int:
+    if not board.is_capture(move):
+        return 0
+    captured = chess.PAWN if board.is_en_passant(move) else board.piece_type_at(move.to_square)
+    return PIECE_VALUES_CP.get(captured, 0)
+
+
+def _static_cost(board: chess.Board, move: chess.Move) -> tuple[int, chess.Move | None]:
+    """(cp `move` gives away on the spot, the reply that takes it): mate in
+    one, else -- unless it gives check -- the opponent's best capture beyond
+    what `move` captured."""
+    after = board.copy(stack=False)
+    after.push(move)
+    for reply in after.legal_moves:
+        after.push(reply)
+        mated = after.is_checkmate()
+        after.pop()
+        if mated:
+            return _MATE_SCORE_CP, reply
+    if board.gives_check(move):
+        return 0, None
+    captures = [(static_exchange(after, r), r) for r in after.legal_moves if after.is_capture(r)]
+    loss, reply = max(captures, key=lambda c: c[0], default=(0, None))
+    return max(0, loss - _captured_cp(board, move)), reply
+
+
+def _static_blunder(board: chess.Board, move: chess.Move) -> dict | None:
+    """`move`'s refutation when it gives away more than BLUNDER_MARGIN_CP
+    beyond the cheapest legal move."""
+    cost, reply = _static_cost(board, move)
+    if cost <= BLUNDER_MARGIN_CP:
+        return None
+    cheapest = min(_static_cost(board, m)[0] for m in board.legal_moves)
+    if cost - cheapest <= BLUNDER_MARGIN_CP:
+        return None
+    return {_PV_KEY: [move, reply]}
+
+
+def played_blunder(board: chess.Board, game: PlayedGame) -> dict | None:
+    """The move played in a viewed game, judged from the PGN alone: by its
+    recorded evals, else by the static check."""
+    if not game.moves:
+        return None
+    recorded = _recorded_drop(board, game)
+    if recorded is None:
+        return _static_blunder(board, game.moves[0])
+    drop, after = recorded
+    if drop <= BLUNDER_MARGIN_CP or board.legal_moves.count() < 2:
+        return None
+    return {_SCORE_KEY: after, _PV_KEY: list(game.moves[:PLIES_PER_MOVE])}
+
+
+async def find_blunder(
+    cache: SearchCache,
+    engine_launcher: EngineLauncher,
+    board: chess.Board,
+    move: chess.Move,
+    game: PlayedGame,
+    limit: chess.engine.Limit,
+    **search_kw,
+) -> tuple[dict | None, bool]:
+    """(`move`'s refutation when it is a blunder, cancelled). The move played
+    in a viewed game is judged from the PGN (played_blunder); any other by
+    the static check, then line-checked searches of it and of the best
+    other move."""
+    known = cache.refuted(board, move)
+    if known is not None:
+        return known, False
+    if game.moves and move == game.moves[0]:
+        return played_blunder(board, game), False
+    static = _static_blunder(board, move)
+    if static is not None:
+        return static, False
+    others = [m for m in board.legal_moves if m != move]
+    if not others:
+        return None, False
+
+    async def search(root_moves: list[chess.Move] | None) -> tuple[dict, bool]:
+        return await cache.get_or_search(
+            engine_launcher, board.copy(stack=False), limit, root_moves=root_moves, **search_kw,
+        )
+
+    async def checked(root_moves: list[chess.Move] | None) -> tuple[dict, bool]:
+        info, cancelled = await search(root_moves)
+        if cancelled:
+            return info, True
+        return await _line_checked(cache, engine_launcher, board, info, limit, **search_kw)
+
+    cand, cancelled = await checked([move])
+    if not cancelled:
+        free, cancelled = await search(None)
+    if not cancelled:
+        # The free search is the best other move unless it picked `move`.
+        best, cancelled = await checked(others if _best_move(free) == move else None)
+    if cancelled:
+        return None, True
+    blunder = _is_dominated(move, best, cand, board.turn, BLUNDER_MARGIN_CP)
+    return (cand if blunder else None), False
+
+
+def refutation_san(board: chess.Board, blunder: dict) -> str:
+    """A blunder and the reply that refutes it, in numbered SAN."""
+    return _numbered_san(board, (blunder.get(_PV_KEY) or [])[:PLIES_PER_MOVE])
 
 
 def _step_result(board: chess.Board, info: dict) -> dict:
@@ -1605,12 +1858,15 @@ def make_recommend_move_tool(
     situation_provider: SituationProvider | None = None,
     play_out_record: PlayOutRecord | None = None,
     fallback_provider: FallbackProvider | None = None,
+    game_provider: GameProvider | None = None,
 ) -> AnalyzeTool:
     """Build the `recommend_move` async tool. Parses UCI/SAN. The turn's
     book move (`book_move_provider`) is accepted as-is, no search: `{ok,
     uci, san, post_move_fen, book: True}`. Any other move must have been
     played out (`play_out_record`; None skips the rule), and a side ahead
-    that recommends a repeating move is rejected before any search. Then two
+    that recommends a repeating move is rejected before any search. A
+    blunder (find_blunder, `game_provider` for a viewed game) is refuted in
+    the cache and rejected, naming its refutation. Then two
     engine searches (free + candidate-restricted) at the requested depth;
     if the engine's best scores better for the side to move by more than
     RECOMMEND_MARGIN_CP, a rejection that never names it. On acceptance
@@ -1621,7 +1877,8 @@ def make_recommend_move_tool(
     Fallback (`fallback_provider()` true: the turn is out of rounds; or
     the grant is spent): a move not played out is replaced by the best
     one played out, the repetition veto is off, and a dominated move is
-    accepted, flagged `weaker_than_best`. Any change is explained under `note`.
+    accepted, flagged `weaker_than_best`; a blunder is swapped for the
+    engine's best. Any change is explained under `note`.
     `search_cache`: see make_analyze_tool."""
     cache = search_cache or SearchCache()
 
@@ -1692,15 +1949,38 @@ def make_recommend_move_tool(
             depth = min(int(raw_depth), max_depth) if raw_depth is not None else SEARCH_DEPTH
         except (TypeError, ValueError):
             depth = SEARCH_DEPTH
-        depth = max(depth, floor)
+        depth = _quiet_depth(board, parsed, max(depth, floor), max_depth)
         limit = chess.engine.Limit(depth=depth)
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
-
+        search_kw = dict(
+            bus=bus, game_id=game_id, cancel_token=cancel_token,
+            settings_provider=settings_provider,
+        )
         try:
+            blunder, cancelled = await find_blunder(
+                cache, engine_launcher, board, parsed,
+                game_provider() if game_provider is not None else PlayedGame(), limit,
+                **search_kw,
+            )
+            if cancelled:
+                return {_CANCELLED_KEY: True}
+            if blunder is not None:
+                cache.refute(board, parsed, blunder)
+                if not fallback:
+                    if play_out_record is not None:
+                        play_out_record.grant_idea()
+                    line = refutation_san(board, blunder)
+                    return rejected(board, parsed, _BLUNDER_REASON.format(line=line))
+                best_info, cancelled = await cache.get_or_search(
+                    engine_launcher, board.copy(stack=False), limit, **search_kw,
+                )
+                if cancelled:
+                    return {_CANCELLED_KEY: True}
+                best = _best_move(best_info)
+                notes.append(_BLUNDER_NOTE.format(orig=san, san=board.san(best)))
+                parsed, san = best, board.san(best)
             searched = await _dominance_searches(
-                cache, engine_launcher, board, parsed, limit,
-                bus=bus, game_id=game_id, cancel_token=cancel_token,
-                settings_provider=settings_provider,
+                cache, engine_launcher, board, parsed, limit, **search_kw,
             )
         except _SearchError as err:
             return tool_error(err.kind, err.detail)
@@ -1859,7 +2139,8 @@ def make_play_out_tool(
     first move tried lands in `record` with its eval after. A kept step of
     an idea that opens with a listed sacrifice (`situation_provider`), whose
     line stays within PLAY_OUT_MARGIN_CP of the live eval, carries
-    SACRIFICE_HOLDS_NOTE. `search_cache`: see make_analyze_tool."""
+    SACRIFICE_HOLDS_NOTE. A move refuted in the cache fails, its line the
+    refutation. `search_cache`: see make_analyze_tool."""
     cache = search_cache or SearchCache()
 
     async def play_out(input_: dict, *, cancel_token: CancelToken) -> dict:
@@ -1887,7 +2168,10 @@ def make_play_out_tool(
         after = line.board.copy()
         after.push(move)
 
-        limit = chess.engine.Limit(depth=min(PLAY_OUT_DEPTH, _max_depth(settings_provider)))
+        refuted = cache.refuted(line.board, move)
+        max_depth = _max_depth(settings_provider)
+        depth = _quiet_depth(line.board, move, min(PLAY_OUT_DEPTH, max_depth), max_depth)
+        limit = chess.engine.Limit(depth=depth)
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
         await _publish_search_start(bus, game_id)
         search_kw = dict(
@@ -1904,6 +2188,9 @@ def make_play_out_tool(
             )
             if not cancelled:
                 await finish(_step_result(line.board, before_info))
+            if refuted is not None:
+                after_info = {**refuted, _PV_KEY: (refuted.get(_PV_KEY) or [])[1:]}
+            elif not cancelled:
                 after_info, cancelled = await _position_search(
                     cache, engine_launcher, after, limit, **search_kw,
                 )
@@ -1934,7 +2221,7 @@ def make_play_out_tool(
         drop = before_cp - after_cp if before_cp is not None and after_cp is not None else None
         if drop is not None:
             out[_DROP_KEY] = drop
-        if drop is not None and drop > PLAY_OUT_MARGIN_CP:
+        if refuted is not None or (drop is not None and drop > PLAY_OUT_MARGIN_CP):
             out[_FAILED_KEY] = True
             out[REASON_KEY] = _STEP_FAILED_REASON.format(san=out[MOVE_KEY])
             out[FEN_KEY] = line.board.fen()
