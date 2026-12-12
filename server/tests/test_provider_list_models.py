@@ -327,6 +327,17 @@ def test_endpoint_returns_5xx_for_gemini_without_key(tmp_path):
         assert "API key" in r.json()["detail"]
 
 
+def test_endpoint_returns_models_for_openai(tmp_path, monkeypatch):
+    from sturddle_view.llm import openai as openai_mod
+    body = {"data": [{"id": "gpt-5"}, {"id": "text-embedding-3-small"}]}
+    _install_fake_httpx(monkeypatch, openai_mod, _FakeResponse(200, body))
+
+    with _client_for_provider(tmp_path, provider="openai", api_key="k") as c:
+        r = c.get("/settings/ai/models")
+        assert r.status_code == 200, r.text
+        assert r.json()["models"] == ["gpt-5"]
+
+
 def test_put_settings_does_not_evict_ollama_models(tmp_path, monkeypatch):
     """Settings changes no longer trigger eviction -- eviction is
     deferred to the next AI analysis turn so an in-flight turn can
@@ -427,6 +438,8 @@ def test_extract_error_message_missing_error_field_fallback():
     '{"error":"cannot support thinking"}',
     '{"error":"thinking is not supported for this model"}',
     '{"error":"thinking not enabled"}',
+    # OpenAI's phrasing.
+    '{"error":{"message":"Unsupported parameter: \'reasoning.effort\' is not supported with this model."}}',
 ])
 def test_is_thinking_unsupported_matches_refusals(body):
     assert is_thinking_unsupported(400, body) is True

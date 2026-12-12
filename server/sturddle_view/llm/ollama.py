@@ -27,9 +27,9 @@ from ..config import PROVIDER_OLLAMA
 from ..env_utils import env_int
 from ._errors import (
     ContextFull,
-    ThinkingUnsupported,
     extract_error_message,
     is_thinking_unsupported,
+    thinking_unsupported,
 )
 from .base import (
     CONTROL_TIMEOUT_S,
@@ -536,9 +536,7 @@ class OllamaProvider(LLMProvider):
                     # never echoes provider phrasing back to the user; the raw
                     # body is already in the transcript above.
                     if is_thinking_unsupported(resp.status_code, raw):
-                        raise ThinkingUnsupported(
-                            f'"{self._model}" does not support extended thinking'
-                        )
+                        raise thinking_unsupported(self._model)
                     raise RuntimeError(
                         f"{PROVIDER_OLLAMA} API error {resp.status_code}: "
                         f"{extract_error_message(raw)}"

@@ -20,10 +20,16 @@ if TYPE_CHECKING:
     from .transcript import Transcript
 
 
-ChunkKind = Literal["text", "thinking", "tool_use", "usage"]
+ChunkKind = Literal["text", "thinking", "tool_use", "usage", "provider_output"]
 
 # Canonical (Anthropic-shaped) content-block type of one tool's result.
 TOOL_RESULT_BLOCK = "tool_result"
+
+# Optional key on a canonical assistant message: the round's raw output as
+# the provider serialized it (a `provider_output` chunk), stored and sent
+# back by the coordinator without interpretation so the provider can replay
+# the round faithfully. Absent unless the provider emitted one.
+PROVIDER_OUTPUT_KEY = "provider_output"
 
 # Per-request timeout for providers' control-plane calls (model listing,
 # daemon housekeeping). Streaming chat runs without a timeout.
@@ -73,6 +79,11 @@ class ProviderChunk:
     that must be echoed back verbatim on the next round (Gemini's encrypted
     `thought_signature`). Empty for providers that don't use it.
 
+    Provider output: `kind="provider_output"` with `provider_output` set;
+    at most once per round, opaque to the coordinator, which stores it on
+    the round's assistant message under PROVIDER_OUTPUT_KEY. Ordered before
+    any tool_use for the same reason as usage.
+
     `tool_input_error` carries why a tool_use's arguments could not be
     parsed (e.g. concatenated JSON objects). When set, the coordinator skips
     dispatch and feeds back a structured error instead of aborting the turn.
@@ -86,6 +97,7 @@ class ProviderChunk:
     tool_signature: str = ""
     tool_input_error: str | None = None
     usage: ProviderUsage | None = None
+    provider_output: str = ""
 
 
 Message = dict[str, Any]
@@ -102,10 +114,10 @@ ToolWireSpec = dict[str, Any]
 
 
 class LLMProvider(ABC):
-    # Stable wire identity ("anthropic", "gemini", "ollama") carried on
-    # usage events so the client can apply provider-specific billing
-    # weights. Empty on providers without one (test doubles) -- the
-    # client then shows raw counts only.
+    # Stable wire identity ("anthropic", "gemini", "ollama", "openai")
+    # carried on usage events so the client can apply provider-specific
+    # billing weights. Empty on providers without one (test doubles) --
+    # the client then shows raw counts only.
     provider_name: str = ""
 
     def _require_api_key(self, api_key: str) -> None:

@@ -145,7 +145,7 @@ tunables are documented in full in [docs/env-vars.md](docs/env-vars.md).
 - **Edit & comment** -- set up arbitrary positions in the FEN/position editor; add move annotations and comments that save to PGN.
 - **Tournaments** -- round-robin or gauntlet via [fastchess](https://github.com/Disservin/fastchess), with engine defaults and opening book snapshotted per run for reproducibility, plus live game observation in floating windows. Two UX perspectives: **Arena** (classic sortable list with per-row Info / Start / Stop / Restart) and **Studio** (dashboard with standings and head-to-head).
 - **Engine roster** -- register UCI engines, edit per-engine options, set defaults (Hash, Threads, SyzygyPath, opening book).
-- **AI Analysis (experimental)** -- natural-language commentary over the engine's eval/PV via Anthropic, Google Gemini, or local Ollama. Off by default; the engine stays the source of truth. Hosted providers need an API key (Settings -> Analysis, stored in the OS keyring); Ollama runs locally with no key. See [docs/ai-analysis-spec.md](docs/ai-analysis-spec.md).
+- **AI Analysis (experimental)** -- natural-language commentary over the engine's eval/PV via Anthropic, Google Gemini, OpenAI, or local Ollama. Off by default; the engine stays the source of truth. Hosted providers need an API key (Settings -> Analysis, stored in the OS keyring); Ollama runs locally with no key. See [docs/ai-analysis-spec.md](docs/ai-analysis-spec.md).
 - **Native desktop window** -- run with `--desktop` to open in a PyWebView window instead of a browser tab (install the `desktop` extra: `pip install -e '.[dev,desktop]'`).
 
 See [docs/tournament-spec.md](docs/tournament-spec.md) for design details.

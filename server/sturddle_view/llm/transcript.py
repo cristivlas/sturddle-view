@@ -228,4 +228,6 @@ def _chunk_repr(chunk: ProviderChunk) -> str:
     }
     if chunk.usage is not None:
         body["usage"] = asdict(chunk.usage)
+    if chunk.provider_output:
+        body["provider_output"] = chunk.provider_output
     return _json(body)

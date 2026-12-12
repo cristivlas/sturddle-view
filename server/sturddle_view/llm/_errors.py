@@ -26,7 +26,10 @@ _HTTP_BAD_REQUEST = 400
 # confident, wrong headline on it, so err toward the former.
 _THINKING_UNSUPPORTED_RE = re.compile(
     r"(?:does\s+not|doesn'?t|cannot|can'?t)\s+support\s+thinking"
-    r"|thinking\s+(?:is\s+)?not\s+(?:supported|enabled|available)",
+    r"|thinking\s+(?:is\s+)?not\s+(?:supported|enabled|available)"
+    # OpenAI: "Unsupported parameter: 'reasoning.effort' is not supported
+    # with this model."
+    r"|'reasoning(?:\.\w+)?'\s+is\s+not\s+supported",
     re.IGNORECASE,
 )
 
@@ -47,6 +50,12 @@ class ContextFull(RuntimeError):
     """The model's context window filled mid-turn. Fatal to the whole
     turn, even raised inside a tool (a verifier sub-run): a tool error
     would hide it from the user while every later round fails the same."""
+
+
+def thinking_unsupported(model: str) -> ThinkingUnsupported:
+    """The refusal in our own words, naming the model -- the UI never
+    echoes provider phrasing (the raw body is in the transcript)."""
+    return ThinkingUnsupported(f'"{model}" does not support extended thinking')
 
 
 def is_thinking_unsupported(status_code: int, body: str) -> bool:

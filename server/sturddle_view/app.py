@@ -53,6 +53,7 @@ from .config import (
     PROVIDER_ANTHROPIC,
     PROVIDER_GEMINI,
     PROVIDER_OLLAMA,
+    PROVIDER_OPENAI,
     ROOT_PATH,
     Settings,
 )
@@ -63,8 +64,9 @@ from .events import EVT_REMOTE_CONNECTED, Event, EventBus
 from .llm import CannedProvider, LLMProvider, ToolRegistry
 from .llm.prompts import PLAYED_BLUNDER_NOTE
 from .llm.anthropic import AnthropicProvider
-from .llm.gemini import DEFAULT_BASE_URL as _DEFAULT_GEMINI_BASE_URL, GeminiProvider
+from .llm.gemini import GeminiProvider
 from .llm.ollama import DEFAULT_BASE_URL as _DEFAULT_OLLAMA_BASE_URL, OllamaProvider
+from .llm.openai import OpenAIProvider
 from .netinfo import (
     SCHEME_HTTPS,
     entry_url,
@@ -575,6 +577,14 @@ def create_app(
     return app
 
 
+# Hosted providers built from key + model + thinking toggle (Anthropic also
+# takes a thinking budget).
+_HOSTED_PROVIDERS = {
+    PROVIDER_GEMINI: GeminiProvider,
+    PROVIDER_OPENAI: OpenAIProvider,
+}
+
+
 def _setup_ai(app: FastAPI) -> None:
     # AI analysis: tool registries, the per-turn provider factory, and the
     # coordinator. Engine-backed tools resolve the current engine on every
@@ -822,16 +832,16 @@ def _setup_ai(app: FastAPI) -> None:
                 model=s.ai_model,
                 thinking_enabled=s.ai_thinking_enabled,
             )
-        if provider_name == PROVIDER_GEMINI:
-            # OpenAI-compatible SSE provider against Google's API. Bearer
-            # auth from the keyring/env key. Base URL is fixed to Google's
-            # endpoint -- ai_base_url is Ollama's field (the UI hides the
-            # URL row for key-based providers), so reading it here would
-            # wrongly point Gemini at the user's Ollama daemon.
-            return GeminiProvider(
+        hosted = _HOSTED_PROVIDERS.get(provider_name)
+        if hosted is not None:
+            # Bearer auth from the keyring/env key. Base URL stays the
+            # provider's default -- ai_base_url is Ollama's field (the UI
+            # hides the URL row for key-based providers), so reading it
+            # here would wrongly point the request at the user's Ollama
+            # daemon.
+            return hosted(
                 api_key=s.ai_api_key,
                 model=s.ai_model,
-                base_url=_DEFAULT_GEMINI_BASE_URL,
                 thinking_enabled=s.ai_thinking_enabled,
             )
         if provider_name == PROVIDER_ANTHROPIC:
