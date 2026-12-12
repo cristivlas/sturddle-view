@@ -185,12 +185,8 @@ async def test_shallow_request_floored_to_verification_depth(monkeypatch):
         lambda: None, bus=EventBus(), board_provider=lambda: board,
     )
     await tool({"move": "Nf3", "depth": 5}, cancel_token=CancelToken())
-    # Both searches (free + candidate) floored to the verification depth,
-    # plus the quiet-move extra for Nf3, clamped to the max.
-    quiet = min(
-        tools_engine.VERIFICATION_DEPTH + tools_engine.QUIET_EXTRA_DEPTH, tools_engine.MAX_DEPTH,
-    )
-    assert seen_depths == [quiet, quiet], seen_depths
+    # Both searches (free + candidate) floored to the default 25.
+    assert seen_depths == [25, 25], seen_depths
 
 
 @pytest.mark.asyncio

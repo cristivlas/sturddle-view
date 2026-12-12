@@ -676,6 +676,12 @@ class HumanVsEngine:
             matchers=default_catalog().matchers,
         )
 
+    def view_move_at(self, ply: int) -> chess.Move | None:
+        """The viewed game's move from the position at `ply`; None past
+        its end or outside view mode."""
+        moves = self._view_full_moves
+        return moves[ply] if moves and ply < len(moves) else None
+
     def view_eval_at(self, ply: int) -> dict | None:
         """The viewed game's recorded white-POV eval of the position at
         `ply`; None when it has none."""

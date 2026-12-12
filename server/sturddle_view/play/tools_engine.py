@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Sequence
+from typing import Any, Awaitable, Callable
 
 import chess
 import chess.engine
@@ -34,7 +34,7 @@ from ..config import (
     _DEFAULT_ANALYSIS_MULTIPV,
 )
 from ..engines import UCI_OPT_MULTIPV
-from ..env_utils import env_int
+from ..env_utils import env_float, env_int
 from ..error_detail import REASON_KEY
 from ..events import EVT_ENGINE_SEARCH_START, Event, EventBus
 from ..llm import ToolSpec
@@ -55,11 +55,11 @@ from .engine_analysis import (
     spawn_analysis_engine,
 )
 from .engine_info_pump import is_interesting_info, publish_engine_info, pump_engine_info
+from . import difficulty
 from .engine_supervisor import EngineSupervisor
 from .play_out_caps import MAX_IDEAS, PLAY_OUT_MAX_MOVES
 from .playbook import Situation
 from .playbook_tags import AHEAD_MARGINS
-from .sacrifices import PIECE_VALUES_CP, static_exchange
 from .tactics import all_forks, all_pins, piece_label
 
 
@@ -121,10 +121,18 @@ QUIET_EXTRA_DEPTH = env_int("SV_AI_QUIET_EXTRA_DEPTH", _DEFAULT_QUIET_EXTRA_DEPT
 _DEFAULT_LINE_CHECKS = 2
 LINE_CHECKS = env_int("SV_AI_LINE_CHECKS", _DEFAULT_LINE_CHECKS, min_value=0)
 
-# Trailing the best other move by more than this (cp) is a blunder: left
-# out of every search from the position and never recommended.
-_DEFAULT_BLUNDER_MARGIN_CP = 100
-BLUNDER_MARGIN_CP = env_int("SV_AI_BLUNDER_MARGIN", _DEFAULT_BLUNDER_MARGIN_CP)
+# A move that costs more than this in winning chances (-1..1, Lichess's
+# blunder line) is a blunder: left out of every search from the position
+# and never recommended. Chances, not cp: a decided position's eval swings
+# without anything being lost.
+_DEFAULT_BLUNDER_DROP = 0.3
+BLUNDER_DROP = env_float("SV_AI_BLUNDER_DROP", _DEFAULT_BLUNDER_DROP, min_value=0.0)
+# Lichess's winning-chances curve: its slope, and the cp it saturates at.
+_CHANCES_SLOPE = 0.00368208
+_CHANCES_CAP_CP = 1000
+# Lichess's mate rule, which the curve can't see: a forced mate given up
+# for less than this, or walked into from better than minus this, blunders.
+_MATE_BLUNDER_CP = 700
 
 # Centipawn stand-in for a mate score in eval-drop arithmetic.
 _MATE_SCORE_CP = 100_000
@@ -186,30 +194,17 @@ AnalyzeTool = Callable[..., Awaitable[dict[str, Any]]]
 
 @dataclass(slots=True, frozen=True)
 class PlayedGame:
-    """A viewed game from the live position on: the moves played, and the
-    PGN's white-POV evals of the positions along them, the live one first
-    (None where none is recorded). Empty in live play."""
-    moves: Sequence[chess.Move] = ()
-    evals: Sequence[dict | None] = ()
+    """A viewed game at the live position: the move played, the reply (None
+    at the game's end), and the PGN's white-POV evals before the move and
+    after the reply (None where not recorded)."""
+    move: chess.Move
+    reply: chess.Move | None
+    before: dict | None
+    after: dict | None
 
 
-GameProvider = Callable[[], PlayedGame]
-
-
-def game_line(board: chess.Board, san_history: Sequence[str], plies: int) -> list[chess.Move]:
-    """Up to `plies` moves of `san_history` played from `board`, whose
-    move stack is the game's past; stops at the first unparsable move."""
-    scratch = board.copy()
-    out: list[chess.Move] = []
-    start = len(board.move_stack)
-    for san in san_history[start:start + plies]:
-        try:
-            move = scratch.parse_san(san)
-        except ValueError:
-            break
-        out.append(move)
-        scratch.push(move)
-    return out
+# None outside a viewed game, or at its end.
+GameProvider = Callable[[], PlayedGame | None]
 
 
 def _is_quiet(board: chess.Board, move: chess.Move) -> bool:
@@ -221,7 +216,7 @@ def _quiet_depth(board: chess.Board, move: chess.Move, depth: int, max_depth: in
     is quiet."""
     if not _is_quiet(board, move):
         return depth
-    return max(depth, min(depth + QUIET_EXTRA_DEPTH, max_depth))
+    return min(depth + QUIET_EXTRA_DEPTH, max_depth)
 
 
 def _settings(settings_provider: SettingsProvider | None):
@@ -1576,41 +1571,62 @@ async def _line_checked(
 
 
 def _pgn_score(entry: dict | None) -> chess.engine.PovScore | None:
-    """A recorded white-POV eval ({cp} or {mate}) as a PovScore."""
-    if entry is None:
+    """A recorded white-POV eval ({cp} or {mate}) as a PovScore; None for
+    a mate in 0, whose side a white-POV entry can't tell."""
+    if entry is None or entry.get(SCORE_MATE) == 0:
         return None
     if SCORE_MATE in entry:
         return chess.engine.PovScore(chess.engine.Mate(entry[SCORE_MATE]), chess.WHITE)
     return chess.engine.PovScore(chess.engine.Cp(entry[SCORE_CP]), chess.WHITE)
 
 
-def _recorded_drop(
-    board: chess.Board, game: PlayedGame,
-) -> tuple[int, chess.engine.PovScore] | None:
-    """(the mover's eval drop, the eval after the reply) per the PGN: from
-    the better of the evals before and after the move played to the one
-    after the reply. None when the PGN records too little."""
-    if len(game.moves) < PLIES_PER_MOVE or len(game.evals) <= PLIES_PER_MOVE:
-        return None
-    *before, after = (_pgn_score(e) for e in game.evals[:PLIES_PER_MOVE + 1])
-    before_cp = [cp for cp in (_mover_cp(b, board.turn) for b in before) if cp is not None]
-    after_cp = _mover_cp(after, board.turn)
-    if after_cp is None or not before_cp:
-        return None
-    return max(before_cp) - after_cp, after
+def _winning_chances(score: chess.engine.PovScore, mover: chess.Color) -> float:
+    cp = difficulty.mover_cp(score.white(), mover, _CHANCES_CAP_CP)
+    return 2 * difficulty.win_prob(cp, 1 / _CHANCES_SLOPE) - 1
 
 
-def _captured_cp(board: chess.Board, move: chess.Move) -> int:
-    if not board.is_capture(move):
+def _mate_sign(score: chess.engine.PovScore, mover: chess.Color) -> int:
+    """1 when `mover` mates or forces mate, -1 when it gets mated, else 0.
+    By comparison, not mate(): a delivered mate (MateGiven) reads 0 there."""
+    pov = score.pov(mover)
+    if not pov.is_mate():
         return 0
-    captured = chess.PAWN if board.is_en_passant(move) else board.piece_type_at(move.to_square)
-    return PIECE_VALUES_CP.get(captured, 0)
+    return 1 if pov > chess.engine.Cp(0) else -1
 
 
-def _static_cost(board: chess.Board, move: chess.Move) -> tuple[int, chess.Move | None]:
-    """(cp `move` gives away on the spot, the reply that takes it): mate in
-    one, else -- unless it gives check -- the opponent's best capture beyond
-    what `move` captured."""
+def _is_blunder_drop(
+    before: chess.engine.PovScore | None,
+    after: chess.engine.PovScore | None,
+    mover: chess.Color,
+) -> bool:
+    """`mover`'s winning chances fall by more than BLUNDER_DROP from
+    `before` to `after`, or a forced mate is given up or walked into (see
+    _MATE_BLUNDER_CP); False when either is unknown."""
+    if before is None or after is None:
+        return False
+    had, has = _mate_sign(before, mover), _mate_sign(after, mover)
+    if had > 0 and has <= 0:
+        return _mover_cp(after, mover) < _MATE_BLUNDER_CP
+    if has < 0 and had >= 0:
+        return _mover_cp(before, mover) > -_MATE_BLUNDER_CP
+    return _winning_chances(before, mover) - _winning_chances(after, mover) > BLUNDER_DROP
+
+
+def _recorded_verdict(board: chess.Board, game: PlayedGame) -> tuple[bool, dict | None]:
+    """(judged, refutation): the PGN's evals on the move played, from the
+    position before it to the one after the reply. Both come from the
+    opponent's engine when each move carries its own engine's eval. Not
+    judged when the PGN lacks either."""
+    before, after = _pgn_score(game.before), _pgn_score(game.after)
+    if game.reply is None or before is None or after is None:
+        return False, None
+    if board.legal_moves.count() < 2 or not _is_blunder_drop(before, after, board.turn):
+        return True, None
+    return True, {_SCORE_KEY: after, _PV_KEY: [game.move, game.reply]}
+
+
+def _mating_reply(board: chess.Board, move: chess.Move) -> chess.Move | None:
+    """The opponent's mate in one after `move`, if any."""
     after = board.copy(stack=False)
     after.push(move)
     for reply in after.legal_moves:
@@ -1618,38 +1634,28 @@ def _static_cost(board: chess.Board, move: chess.Move) -> tuple[int, chess.Move 
         mated = after.is_checkmate()
         after.pop()
         if mated:
-            return _MATE_SCORE_CP, reply
-    if board.gives_check(move):
-        return 0, None
-    captures = [(static_exchange(after, r), r) for r in after.legal_moves if after.is_capture(r)]
-    loss, reply = max(captures, key=lambda c: c[0], default=(0, None))
-    return max(0, loss - _captured_cp(board, move)), reply
+            return reply
+    return None
 
 
 def _static_blunder(board: chess.Board, move: chess.Move) -> dict | None:
-    """`move`'s refutation when it gives away more than BLUNDER_MARGIN_CP
-    beyond the cheapest legal move."""
-    cost, reply = _static_cost(board, move)
-    if cost <= BLUNDER_MARGIN_CP:
-        return None
-    cheapest = min(_static_cost(board, m)[0] for m in board.legal_moves)
-    if cost - cheapest <= BLUNDER_MARGIN_CP:
+    """`move`'s refutation when it allows mate in one and another move does
+    not. Material it hangs is left to the search: it may be a sacrifice."""
+    reply = _mating_reply(board, move)
+    if reply is None or all(
+        _mating_reply(board, m) is not None for m in board.legal_moves if m != move
+    ):
         return None
     return {_PV_KEY: [move, reply]}
 
 
-def played_blunder(board: chess.Board, game: PlayedGame) -> dict | None:
+def played_blunder(board: chess.Board, game: PlayedGame | None) -> dict | None:
     """The move played in a viewed game, judged from the PGN alone: by its
     recorded evals, else by the static check."""
-    if not game.moves:
+    if game is None:
         return None
-    recorded = _recorded_drop(board, game)
-    if recorded is None:
-        return _static_blunder(board, game.moves[0])
-    drop, after = recorded
-    if drop <= BLUNDER_MARGIN_CP or board.legal_moves.count() < 2:
-        return None
-    return {_SCORE_KEY: after, _PV_KEY: list(game.moves[:PLIES_PER_MOVE])}
+    judged, blunder = _recorded_verdict(board, game)
+    return blunder if judged else _static_blunder(board, game.move)
 
 
 async def find_blunder(
@@ -1657,19 +1663,21 @@ async def find_blunder(
     engine_launcher: EngineLauncher,
     board: chess.Board,
     move: chess.Move,
-    game: PlayedGame,
+    game: PlayedGame | None,
     limit: chess.engine.Limit,
     **search_kw,
 ) -> tuple[dict | None, bool]:
     """(`move`'s refutation when it is a blunder, cancelled). The move played
-    in a viewed game is judged from the PGN (played_blunder); any other by
-    the static check, then line-checked searches of it and of the best
-    other move."""
+    in a viewed game is judged by the PGN's evals when they cover it; any
+    other move -- or that one without them -- by the static check, then
+    line-checked searches of it and of the best other move."""
     known = cache.refuted(board, move)
     if known is not None:
         return known, False
-    if game.moves and move == game.moves[0]:
-        return played_blunder(board, game), False
+    if game is not None and move == game.move:
+        judged, blunder = _recorded_verdict(board, game)
+        if judged:
+            return blunder, False
     static = _static_blunder(board, move)
     if static is not None:
         return static, False
@@ -1682,21 +1690,21 @@ async def find_blunder(
             engine_launcher, board.copy(stack=False), limit, root_moves=root_moves, **search_kw,
         )
 
-    async def checked(root_moves: list[chess.Move] | None) -> tuple[dict, bool]:
-        info, cancelled = await search(root_moves)
-        if cancelled:
-            return info, True
-        return await _line_checked(cache, engine_launcher, board, info, limit, **search_kw)
-
-    cand, cancelled = await checked([move])
+    # The free search is one side: `move` when it picked it, else the best other.
+    free, cancelled = await search(None)
+    if not cancelled and _best_move(free) == move:
+        cand = free
+        best, cancelled = await search(others)
+    elif not cancelled:
+        best = free
+        cand, cancelled = await search([move])
     if not cancelled:
-        free, cancelled = await search(None)
+        cand, cancelled = await _line_checked(cache, engine_launcher, board, cand, limit, **search_kw)
     if not cancelled:
-        # The free search is the best other move unless it picked `move`.
-        best, cancelled = await checked(others if _best_move(free) == move else None)
+        best, cancelled = await _line_checked(cache, engine_launcher, board, best, limit, **search_kw)
     if cancelled:
         return None, True
-    blunder = _is_dominated(move, best, cand, board.turn, BLUNDER_MARGIN_CP)
+    blunder = _is_blunder_drop(best.get(_SCORE_KEY), cand.get(_SCORE_KEY), board.turn)
     return (cand if blunder else None), False
 
 
@@ -1861,8 +1869,8 @@ def make_recommend_move_tool(
     game_provider: GameProvider | None = None,
 ) -> AnalyzeTool:
     """Build the `recommend_move` async tool. Parses UCI/SAN. The turn's
-    book move (`book_move_provider`) is accepted as-is, no search: `{ok,
-    uci, san, post_move_fen, book: True}`. Any other move must have been
+    book move (`book_move_provider`) is accepted as-is, no search, unless
+    the cache has refuted it: `{ok, uci, san, post_move_fen, book: True}`. Any other move must have been
     played out (`play_out_record`; None skips the rule), and a side ahead
     that recommends a repeating move is rejected before any search. A
     blunder (find_blunder, `game_provider` for a viewed game) is refuted in
@@ -1914,7 +1922,11 @@ def make_recommend_move_tool(
                     err["legal_moves"] = _legal_moves_for_piece(board, piece_type)
             return err
         # Theory needs no dominance check: the book move ships unsearched.
-        if book_move_provider is not None and parsed.uci() == book_move_provider():
+        if (
+            book_move_provider is not None
+            and parsed.uci() == book_move_provider()
+            and cache.refuted(board, parsed) is None
+        ):
             return accepted(board, parsed, book=True)
 
         fallback = (fallback_provider is not None and fallback_provider()) or (
@@ -1949,7 +1961,7 @@ def make_recommend_move_tool(
             depth = min(int(raw_depth), max_depth) if raw_depth is not None else SEARCH_DEPTH
         except (TypeError, ValueError):
             depth = SEARCH_DEPTH
-        depth = _quiet_depth(board, parsed, max(depth, floor), max_depth)
+        depth = max(depth, floor)
         limit = chess.engine.Limit(depth=depth)
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
         search_kw = dict(
@@ -1959,8 +1971,7 @@ def make_recommend_move_tool(
         try:
             blunder, cancelled = await find_blunder(
                 cache, engine_launcher, board, parsed,
-                game_provider() if game_provider is not None else PlayedGame(), limit,
-                **search_kw,
+                game_provider() if game_provider is not None else None, limit, **search_kw,
             )
             if cancelled:
                 return {_CANCELLED_KEY: True}
@@ -2139,7 +2150,7 @@ def make_play_out_tool(
     first move tried lands in `record` with its eval after. A kept step of
     an idea that opens with a listed sacrifice (`situation_provider`), whose
     line stays within PLAY_OUT_MARGIN_CP of the live eval, carries
-    SACRIFICE_HOLDS_NOTE. A move refuted in the cache fails, its line the
+    SACRIFICE_HOLDS_NOTE. A move refuted in the cache fails on its
     refutation. `search_cache`: see make_analyze_tool."""
     cache = search_cache or SearchCache()
 
@@ -2170,8 +2181,8 @@ def make_play_out_tool(
 
         refuted = cache.refuted(line.board, move)
         max_depth = _max_depth(settings_provider)
-        depth = _quiet_depth(line.board, move, min(PLAY_OUT_DEPTH, max_depth), max_depth)
-        limit = chess.engine.Limit(depth=depth)
+        base_depth = min(PLAY_OUT_DEPTH, max_depth)
+        limit = chess.engine.Limit(depth=_quiet_depth(line.board, move, base_depth, max_depth))
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
         await _publish_search_start(bus, game_id)
         search_kw = dict(
@@ -2217,11 +2228,16 @@ def make_play_out_tool(
             _EVAL_BEFORE_KEY: _step_eval(before),
             _EVAL_AFTER_KEY: _step_eval(after_score),
         }
+        if refuted is not None:
+            out[_FAILED_KEY] = True
+            out[REASON_KEY] = _BLUNDER_REASON.format(line=refutation_san(line.board, refuted))
+            out[FEN_KEY] = line.board.fen()
+            return out
         before_cp = _mover_cp(before, mover)
         drop = before_cp - after_cp if before_cp is not None and after_cp is not None else None
         if drop is not None:
             out[_DROP_KEY] = drop
-        if refuted is not None or (drop is not None and drop > PLAY_OUT_MARGIN_CP):
+        if drop is not None and drop > PLAY_OUT_MARGIN_CP:
             out[_FAILED_KEY] = True
             out[REASON_KEY] = _STEP_FAILED_REASON.format(san=out[MOVE_KEY])
             out[FEN_KEY] = line.board.fen()
@@ -2233,10 +2249,12 @@ def make_play_out_tool(
         first = line.moves[0] if line.moves else move
         situation = situation_provider() if situation_provider is not None else None
         if after_cp is not None and _is_listed_sacrifice(board, first, situation):
-            # The live search ran on this idea's first step: a cache hit.
+            # The live search ran on this idea's first step, a capture: a
+            # cache hit at the base depth.
             try:
                 root_info, _ = await _position_search(
-                    cache, engine_launcher, board, limit, **search_kw,
+                    cache, engine_launcher, board, chess.engine.Limit(depth=base_depth),
+                    **search_kw,
                 )
             except _SearchError:
                 return out

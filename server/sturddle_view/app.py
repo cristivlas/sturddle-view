@@ -98,7 +98,6 @@ from .play.tools_engine import (
     PlayOutRecord,
     SearchCache,
     analyze_tool_spec,
-    game_line,
     make_analyze_tool,
     make_material_tool,
     make_piece_at_tool,
@@ -628,14 +627,19 @@ def _setup_ai(app: FastAPI) -> None:
 
     # Viewed game: the move played from the live position and the reply,
     # with the PGN's evals; feeds the blunder check.
-    def _ai_game_provider() -> PlayedGame:
+    def _ai_game_provider() -> PlayedGame | None:
         hve = live_hve(app.state)
         board = hve.current_board() if hve else None
         if board is None:
-            return PlayedGame()
-        moves = game_line(board, hve.view_full_moves_san(), PLIES_PER_MOVE)
+            return None
         ply = len(board.move_stack)
-        return PlayedGame(moves, [hve.view_eval_at(ply + i) for i in range(len(moves) + 1)])
+        move = hve.view_move_at(ply)
+        if move is None:
+            return None
+        return PlayedGame(
+            move, hve.view_move_at(ply + 1),
+            hve.view_eval_at(ply), hve.view_eval_at(ply + PLIES_PER_MOVE),
+        )
 
     # Side-to-move Situation for recommend_move's repetition veto: the pick
     # under check is the mover's, whichever persona asked for it.
@@ -660,7 +664,7 @@ def _setup_ai(app: FastAPI) -> None:
         blunder = played_blunder(board, game) if board is not None else None
         if blunder is None:
             return None
-        ai_search_cache.refute(board, game.moves[0], blunder)
+        ai_search_cache.refute(board, game.move, blunder)
         return PLAYED_BLUNDER_NOTE.format(line=refutation_san(board, blunder))
 
     # Narrator/verifier split (docs/ai-analysis-spec.md): the narrator
