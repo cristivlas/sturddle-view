@@ -20,8 +20,9 @@ well-behaved cloud models.
 from __future__ import annotations
 
 import json
+from contextlib import aclosing
 from http import HTTPStatus
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 import httpx
 
@@ -183,29 +184,97 @@ def openai_tool_call_to_provider_chunk(tool_call: dict) -> ProviderChunk:
     the raw byte trail; the error string carries it too.
     """
     fn = tool_call.get("function", {}) or {}
-    tool_name = fn.get("name", "") or ""
-    args_raw = fn.get("arguments", "")
+    return tool_use_chunk(
+        call_id=tool_call.get("id", "") or "",
+        tool_name=fn.get("name", "") or "",
+        args_raw=fn.get("arguments", ""),
+        signature=_read_gemini_signature(tool_call),
+    )
+
+
+def tool_use_chunk(
+    *, call_id: str, tool_name: str, args_raw: str, signature: str = "",
+) -> ProviderChunk:
+    """A tool call's JSON-string arguments -> tool_use ProviderChunk, with
+    bad JSON -- or valid JSON that isn't an object (`[]`, `null`), which
+    tools can't take -- carried on `tool_input_error` (see above)."""
     args: dict = {}
     tool_input_error: str | None = None
     if args_raw:
         try:
-            args = json.loads(args_raw)
+            parsed = json.loads(args_raw)
+            parse_error = None if isinstance(parsed, dict) else "expected a JSON object"
         except json.JSONDecodeError as exc:
+            parsed, parse_error = None, str(exc)
+        if parse_error is None:
+            args = parsed
+        else:
             tool_input_error = malformed_tool_args_detail(
                 tool_name=tool_name, raw_arguments=args_raw,
-                parse_error=str(exc),
+                parse_error=parse_error,
             )
     return ProviderChunk(
         kind="tool_use",
-        tool_use_id=tool_call.get("id", "") or "",
+        tool_use_id=call_id,
         tool_name=tool_name,
         tool_input=args,
-        tool_signature=_read_gemini_signature(tool_call),
+        tool_signature=signature,
         tool_input_error=tool_input_error,
     )
 
 
 # ----- Streaming loop -----
+
+
+async def iter_sse_json(
+    provider: LLMProvider,
+    *,
+    url: str,
+    body: dict[str, Any],
+    headers: dict[str, str],
+    error_label: str,
+    transcript: Transcript | None,
+    round_index: int,
+    on_http_error: Callable[[int, str], None] | None = None,
+) -> AsyncIterator[dict]:
+    """POST `body` and yield each SSE `data:` payload as parsed JSON.
+
+    Captures the request and every raw line to the transcript (before
+    parsing, so a crash downstream still leaves the byte trail). A non-200
+    raises RuntimeError prefixed with `error_label` so toasts name the
+    failing provider; `on_http_error(status, body)` runs first and may
+    raise a more specific error. `event:` lines and the terminal `[DONE]`
+    are skipped.
+    """
+    await provider._tx_request(transcript, round_index, body)
+    async with httpx.AsyncClient(timeout=None) as client:
+        async with client.stream("POST", url, json=body, headers=headers) as resp:
+            if resp.status_code != HTTPStatus.OK:
+                raw = (await resp.aread()).decode("utf-8", errors="replace")
+                await provider._tx_wire(
+                    transcript, round_index, f"HTTP {resp.status_code}: {raw}"
+                )
+                if on_http_error is not None:
+                    on_http_error(resp.status_code, raw)
+                raise RuntimeError(
+                    f"{error_label} API error {resp.status_code}: "
+                    f"{extract_error_message(raw)}"
+                )
+            async for line in resp.aiter_lines():
+                if not line:
+                    continue
+                await provider._tx_wire(transcript, round_index, line)
+                if not line.startswith("data:"):
+                    continue
+                payload = line[len("data:"):].strip()
+                if not payload or payload == "[DONE]":
+                    continue
+                try:
+                    yield json.loads(payload)
+                except json.JSONDecodeError as exc:
+                    raise RuntimeError(
+                        f"{error_label}: malformed SSE payload: {payload!r} ({exc})"
+                    ) from exc
 
 
 async def stream_openai_compat(
@@ -234,8 +303,6 @@ async def stream_openai_compat(
     `context_full_error`: ContextFull's message when the round stops on its
     token limit (finish_reason "length"); None lets such a round end normally.
     """
-    await provider._tx_request(transcript, round_index, body)
-
     # Per-line accumulator for tool_call deltas: id+name arrive once near
     # the start, arguments stream as a concatenated string. Indexed by
     # `index` field in the OpenAI delta protocol.
@@ -253,86 +320,57 @@ async def stream_openai_compat(
     text_carry: list[str] = []
     reason_carry: list[str] = []
 
-    async with httpx.AsyncClient(timeout=None) as client:
-        async with client.stream(
-            "POST",
-            url,
-            json=body,
-            headers=headers,
-        ) as resp:
-            if resp.status_code != HTTPStatus.OK:
-                raw = (await resp.aread()).decode("utf-8", errors="replace")
-                await provider._tx_wire(
-                    transcript, round_index, f"HTTP {resp.status_code}: {raw}"
-                )
-                raise RuntimeError(
-                    f"{error_label} API error {resp.status_code}: "
-                    f"{extract_error_message(raw)}"
-                )
-            async for line in resp.aiter_lines():
-                if not line:
-                    continue
-                # Capture every raw line BEFORE parsing so a crash
-                # downstream still leaves the byte trail behind.
-                await provider._tx_wire(transcript, round_index, line)
-                # OpenAI SSE: each chunk is "data: {...}". A terminal
-                # "data: [DONE]" marks end of stream.
-                if not line.startswith("data:"):
-                    continue
-                payload = line[len("data:"):].strip()
-                if not payload or payload == "[DONE]":
-                    continue
-                try:
-                    evt = json.loads(payload)
-                except json.JSONDecodeError as exc:
-                    raise RuntimeError(
-                        f"{error_label}: malformed SSE payload: {payload!r} ({exc})"
-                    ) from exc
-                # Read usage BEFORE the choices guard: the usage-bearing
-                # final chunk has an empty choices array.
-                if isinstance(evt.get("usage"), dict):
-                    usage_raw = evt["usage"]
-                choices = evt.get("choices") or []
-                if not choices:
-                    continue
-                if context_full_error and choices[0].get("finish_reason") == FINISH_LENGTH:
-                    context_full = True
-                delta = choices[0].get("delta") or {}
-                content = delta.get("content")
-                if content:
-                    scrubbed = strip_harmony_text(content, text_carry)
-                    if scrubbed:
-                        yield ProviderChunk(kind="text", text=scrubbed)
-                # Some models stream chain-of-thought into `reasoning` and
-                # never fill `content`. Surface as thinking so it lands in
-                # the transcript labeled; the coordinator drops these for
-                # the UI but counts the round.
-                reasoning = delta.get("reasoning")
-                if reasoning:
-                    scrubbed = strip_harmony_text(reasoning, reason_carry)
-                    if scrubbed:
-                        yield ProviderChunk(kind="thinking", text=scrubbed)
-                tc_deltas = delta.get("tool_calls") or []
-                for tcd in tc_deltas:
-                    idx = tcd.get("index", 0)
-                    slot = tool_call_buf.setdefault(idx, {
-                        "id": "",
-                        "type": "function",
-                        "function": {"name": "", "arguments": ""},
-                    })
-                    if tcd.get("id"):
-                        slot["id"] = tcd["id"]
-                    fn = tcd.get("function") or {}
-                    if fn.get("name"):
-                        slot["function"]["name"] = fn["name"]
-                    if fn.get("arguments"):
-                        slot["function"]["arguments"] += fn["arguments"]
-                    # Gemini rides the thought_signature on the tool_call's
-                    # extra_content; keep the first non-empty one we see for
-                    # this index (it arrives once, near the start).
-                    sig = _read_gemini_signature(tcd)
-                    if sig and not _read_gemini_signature(slot):
-                        slot.update(_gemini_signature_block(sig))
+    events = iter_sse_json(
+        provider, url=url, body=body, headers=headers, error_label=error_label,
+        transcript=transcript, round_index=round_index,
+    )
+    async with aclosing(events):
+        async for evt in events:
+            # Read usage BEFORE the choices guard: the usage-bearing
+            # final chunk has an empty choices array.
+            if isinstance(evt.get("usage"), dict):
+                usage_raw = evt["usage"]
+            choices = evt.get("choices") or []
+            if not choices:
+                continue
+            if context_full_error and choices[0].get("finish_reason") == FINISH_LENGTH:
+                context_full = True
+            delta = choices[0].get("delta") or {}
+            content = delta.get("content")
+            if content:
+                scrubbed = strip_harmony_text(content, text_carry)
+                if scrubbed:
+                    yield ProviderChunk(kind="text", text=scrubbed)
+            # Some models stream chain-of-thought into `reasoning` and
+            # never fill `content`. Surface as thinking so it lands in
+            # the transcript labeled; the coordinator drops these for
+            # the UI but counts the round.
+            reasoning = delta.get("reasoning")
+            if reasoning:
+                scrubbed = strip_harmony_text(reasoning, reason_carry)
+                if scrubbed:
+                    yield ProviderChunk(kind="thinking", text=scrubbed)
+            tc_deltas = delta.get("tool_calls") or []
+            for tcd in tc_deltas:
+                idx = tcd.get("index", 0)
+                slot = tool_call_buf.setdefault(idx, {
+                    "id": "",
+                    "type": "function",
+                    "function": {"name": "", "arguments": ""},
+                })
+                if tcd.get("id"):
+                    slot["id"] = tcd["id"]
+                fn = tcd.get("function") or {}
+                if fn.get("name"):
+                    slot["function"]["name"] = fn["name"]
+                if fn.get("arguments"):
+                    slot["function"]["arguments"] += fn["arguments"]
+                # Gemini rides the thought_signature on the tool_call's
+                # extra_content; keep the first non-empty one we see for
+                # this index (it arrives once, near the start).
+                sig = _read_gemini_signature(tcd)
+                if sig and not _read_gemini_signature(slot):
+                    slot.update(_gemini_signature_block(sig))
 
     # Surface any held-back partial that never completed into a marker, so
     # user text containing literal `<` is not silently dropped at stream
@@ -347,7 +385,9 @@ async def stream_openai_compat(
     # Usage before tool_use -- same ordering contract as the Anthropic
     # provider: the coordinator stops consuming at the first tool_use, so
     # the usage chunk must precede it.
-    usage = _usage_from_openai(usage_raw)
+    usage = usage_with_cached(
+        usage_raw, input_key="prompt_tokens", output_key="completion_tokens",
+    )
     if usage is not None:
         yield ProviderChunk(kind="usage", usage=usage)
     if context_full:
@@ -360,25 +400,34 @@ async def stream_openai_compat(
         yield openai_tool_call_to_provider_chunk(tool_call_buf[idx])
 
 
-def _usage_from_openai(usage_raw: dict | None) -> ProviderUsage | None:
-    """OpenAI usage payload -> ProviderUsage, or None when absent.
+def usage_with_cached(
+    usage_raw: dict | None, *, input_key: str, output_key: str,
+) -> ProviderUsage | None:
+    """OpenAI-family usage payload -> ProviderUsage, or None when absent.
 
-    OpenAI's `prompt_tokens` is the TOTAL prompt (cached included);
-    ProviderUsage.input_tokens is the uncached remainder, so the cached
-    share is subtracted out. There is no cache-write concept on this
-    surface (Gemini's implicit caching writes for free) -- creation
-    stays 0."""
+    The input count is the TOTAL prompt, with cache reads and writes as
+    disjoint shares under `<input_key>_details` (`cached_tokens`,
+    `cache_write_tokens`; OpenAI's prompt-caching guide: ordinary input =
+    input - cached - writes). Both are subtracted out because
+    ProviderUsage.input_tokens is the uncached remainder. Chat completions
+    names the keys prompt/completion_tokens, the Responses API
+    input/output_tokens. Providers that don't report writes (Gemini) leave
+    creation at 0."""
     if not usage_raw:
         return None
     def _int(v: Any) -> int:
         return v if isinstance(v, int) else 0
-    prompt = _int(usage_raw.get("prompt_tokens"))
-    details = usage_raw.get("prompt_tokens_details")
-    cached = _int(details.get("cached_tokens")) if isinstance(details, dict) else 0
+    total_in = _int(usage_raw.get(input_key))
+    details = usage_raw.get(f"{input_key}_details")
+    if not isinstance(details, dict):
+        details = {}
+    cached = _int(details.get("cached_tokens"))
+    written = _int(details.get("cache_write_tokens"))
     return ProviderUsage(
-        input_tokens=max(prompt - cached, 0),
-        output_tokens=_int(usage_raw.get("completion_tokens")),
+        input_tokens=max(total_in - cached - written, 0),
+        output_tokens=_int(usage_raw.get(output_key)),
         cache_read_input_tokens=cached,
+        cache_creation_input_tokens=written,
     )
 
 

@@ -37,8 +37,9 @@ const AI_PROVIDER_OPTIONS = [
   ["anthropic", "Anthropic"],
   ["gemini", "Gemini"],
   ["ollama", "Ollama"],
+  ["openai", "OpenAI"],
 ];
-const KEY_BASED_PROVIDERS = new Set(["anthropic", "gemini"]);
+const KEY_BASED_PROVIDERS = new Set(["anthropic", "gemini", "openai"]);
 // Server's no-key suffix (server/sturddle_view/llm/*.py). When list_models
 // fails with this, surface it as the key-input placeholder, not the hint.
 const NO_KEY_DETAIL_SUFFIX = "API key not configured";

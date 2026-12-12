@@ -62,7 +62,7 @@ from ..llm import (
     split_narrator_steers,
     strip_markdown_stream,
 )
-from ..llm.base import TOOL_RESULT_BLOCK
+from ..llm.base import PROVIDER_OUTPUT_KEY, TOOL_RESULT_BLOCK
 from ..llm.cancel import CancelToken
 from ..llm.position_check import (
     describe_square,
@@ -702,8 +702,10 @@ def _assistant_message(chunks: list[ProviderChunk]) -> Message:
     text deltas into one block and emit a tool_use block per call. Blank
     text blocks are dropped; a turn that ends up empty gets a placeholder
     so it stays wire-valid. Thinking is not fed back (see the loop below).
+    A provider_output chunk rides along under PROVIDER_OUTPUT_KEY.
     """
     content: list[dict] = []
+    provider_output = ""
     text_buf: list[str] = []
 
     def _flush_text() -> None:
@@ -733,10 +735,15 @@ def _assistant_message(chunks: list[ProviderChunk]) -> Message:
             if c.tool_signature:
                 block[TOOL_SIGNATURE_KEY] = c.tool_signature
             content.append(block)
+        elif c.kind == "provider_output":
+            provider_output = c.provider_output
     _flush_text()
     if not content:
         content.append({"type": "text", "text": _EMPTY_TURN_PLACEHOLDER})
-    return {"role": "assistant", "content": content}
+    message: Message = {"role": "assistant", "content": content}
+    if provider_output:
+        message[PROVIDER_OUTPUT_KEY] = provider_output
+    return message
 
 
 class _ThinkTimer:

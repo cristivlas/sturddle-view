@@ -34,7 +34,7 @@ from sturddle_view.llm import (
     ToolRegistry,
     ToolSpec,
 )
-from sturddle_view.llm.base import LLMProvider, ToolWireSpec
+from sturddle_view.llm.base import PROVIDER_OUTPUT_KEY, LLMProvider, ToolWireSpec
 from sturddle_view.llm.cancel import CancelToken
 from sturddle_view.llm.prompts import VERIFIER_ADDENDUM
 from sturddle_view.play.ai_analysis import (
@@ -1797,6 +1797,20 @@ def test_thinking_is_not_fed_back_into_assistant_message():
     assert msg3["content"] == [
         {"type": "tool_use", "id": "t1", "name": "analyze", "input": {"fen": "startpos"}},
     ]
+
+
+def test_provider_output_rides_on_assistant_message_uninterpreted():
+    msg = _assistant_message([
+        ProviderChunk(kind="text", text="prose"),
+        ProviderChunk(kind="provider_output", provider_output="opaque"),
+    ])
+    assert msg == {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "prose"}],
+        PROVIDER_OUTPUT_KEY: "opaque",
+    }
+    # Absent unless the provider emitted one.
+    assert PROVIDER_OUTPUT_KEY not in _assistant_message([ProviderChunk(kind="text", text="x")])
 
 
 def test_tool_signature_copied_onto_tool_use_block():

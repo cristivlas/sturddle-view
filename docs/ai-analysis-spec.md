@@ -28,10 +28,11 @@ Tournament mode is out of scope.
   alongside `HumanVsEngine` (not methods on it). Mirrors
   `TablebaseProber` / `OpeningBook` siblings.
 - **Server providers:** `server/sturddle_view/llm/` package --
-  `base.py`, `anthropic.py`, `ollama.py`, `gemini.py` (the last two
-  share `openai_compat.py`), plus shared `tools.py`, `prompts.py`,
-  `transcript.py`, `inline_tool_calls.py`, `harmony_strip.py`,
-  `markdown_strip.py`.
+  `base.py`, `anthropic.py`, `ollama.py`, `openai.py`, `gemini.py` (the
+  last three share `openai_compat.py`'s SSE plumbing; Ollama and Gemini
+  also its chat-completions translation), plus shared `tools.py`,
+  `prompts.py`, `transcript.py`, `inline_tool_calls.py`,
+  `harmony_strip.py`, `markdown_strip.py`.
 - **Engine tools:** `server/sturddle_view/play/tools_engine.py`
   (`analyze`, `top_moves`, `recommend_move`, `validate_move`,
   `piece_at`); the narrator additionally has `delegate` (spawns a
@@ -427,11 +428,14 @@ enough.
 
 ### Providers
 
-Three supported providers, all pluggable behind a common abstraction:
+Four supported providers, all pluggable behind a common abstraction:
 
 - Anthropic (native tool use)
 - Ollama (OpenAI-compatible tool format; translation layer)
 - Gemini (OpenAI-compatible SSE against Google's endpoint; Bearer key)
+- OpenAI (Responses API SSE, stateless; each round's output replayed via
+  `provider_output`, below; Bearer key from platform.openai.com -- billed
+  separately from a ChatGPT subscription)
 
 Common interface modeled on a `generate_thinking_stream_with_tools()`
 shape: streaming response, tool-use loop, tool_result blocks fed back as
@@ -459,6 +463,14 @@ setup and unlocks parallel tool use naturally but bigger provider
 surface, harder cancellation, and Ollama needs a translation shim.
 Accepted cost: one HTTP/TLS connection per round (pool later if
 warranted).
+
+**Opaque round replay: `provider_output`.** A provider that must send a
+round back as it produced it (OpenAI: reasoning items and assistant
+`phase`, in order) emits one `provider_output` chunk per round, before any
+`tool_use`. The coordinator stores it on that round's assistant message
+under `provider_output` without interpreting it; the provider replays it,
+leaving out calls the coordinator didn't keep. Other providers never emit
+it, so their messages never carry the key.
 
 **Ollama thinking off = explicit `reasoning_effort: "none"`.**
 Thinking-capable models (e.g. granite4.2) reason by default when the
@@ -698,11 +710,12 @@ link, playing the verified line. Client-only.
 ### Settings tab "Analysis"
 
 Flat layout (the master toggle is described in §Ribbon buttons above):
-- Provider (Anthropic / Ollama / Gemini)
+- Provider (Anthropic / Ollama / Gemini / OpenAI)
 - Model (free-form or dropdown TBD per provider)
 - Provider-specific credentials:
   - Anthropic: API key
   - Gemini: API key (Bearer; base URL fixed to Google's endpoint)
+  - OpenAI: API key (Bearer; base URL fixed to api.openai.com)
   - Ollama: base URL (no key)
 - Tunables surfaced as they prove necessary (tool call cap, analyze
   max depth, temperature, etc.). No collapsible / Advanced grouping;

@@ -78,10 +78,13 @@ function fmtTokensCompact(n) {
 // the effective-input figure -- ratios, not dollar prices, so they
 // don't drift per model. Anthropic: cache reads 0.1x, writes (5-minute
 // TTL) 1.25x. Gemini: implicit-cache reads ~0.25x, writes free.
+// OpenAI (GPT-5.6+, default 30-minute lifetime): reads 0.1x (0.05x on
+// some GPT-6 models), writes 1.25x.
 // Providers not listed (or unknown) show raw counts without eff-in.
 const EFF_IN_WEIGHTS = {
   anthropic: { read: 0.1, write: 1.25 },
   gemini: { read: 0.25, write: 0 },
+  openai: { read: 0.1, write: 1.25 },
 };
 
 // Terminal breakdown line, e.g. "tokens: 12,340 in (11,020 cached) - 1,846
