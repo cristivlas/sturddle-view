@@ -274,7 +274,8 @@ class AnthropicProvider(LLMProvider):
 
     def _thinking_param(self, mode: str) -> dict | None:
         if mode == THINKING_ADAPTIVE:
-            return {"type": "adaptive"}
+            # newer models default display to "omitted": empty thinking text
+            return {"type": "adaptive", "display": "summarized"}
         if mode == THINKING_EXTENDED:
             return {"type": "enabled", _BUDGET_TOKENS_KEY: self._thinking_budget_tokens}
         return None
