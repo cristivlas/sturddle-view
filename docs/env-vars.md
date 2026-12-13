@@ -150,16 +150,16 @@ source; check the file when a precise value matters.
 | `SV_AI_CONTROL_TIMEOUT_S` | `10.0` | Per-request timeout for providers' control-plane calls (model listing, Ollama housekeeping). Streaming chat has no timeout. | `server/sturddle_view/llm/base.py` |
 | `SV_AI_MAX_RECOMMEND_FAILURES` | `2` | Consecutive failed `recommend_move` calls before the loop nudges the model to play out a new idea. | `server/sturddle_view/play/ai_analysis.py` |
 | `SV_AI_FALLBACK_ROUNDS_LEFT` | `2` | Rounds left when a narrator with no accepted pick but a played-out move is told to submit now; `recommend_move` then takes the best played-out move unconditionally (flagged `weaker_than_best` when dominated). | `server/sturddle_view/play/ai_analysis.py` |
-| `SV_AI_ANALYZE_MAX_DEPTH` | `30` | `analyze`/`top_moves` per-call depth cap; caller's `depth` clamped down. Searches are depth-only (no time limit) for determinism. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_ANALYZE_MAX_DEPTH` | `32` | `analyze`/`top_moves` per-call depth cap; caller's `depth` clamped down. Searches are depth-only (no time limit) for determinism. Also the depth of a live `recommend_move` check on a quiet move or one given no depth. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_SEARCH_DEPTH` | `20` | Default depth of `analyze`/`top_moves`/`recommend_move` searches when the model gives none. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_PLAY_OUT_DEPTH` | `14` | Depth of every `play_out` and `test_aim` search (many per turn; `play_out` adds `SV_AI_QUIET_EXTRA_DEPTH` after a quiet move); `recommend_move` keeps its own floor. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_QUIET_EXTRA_DEPTH` | `6` | Extra plies for a `play_out` search after a quiet move. | `server/sturddle_view/play/tools_engine.py` |
-| `SV_AI_LINE_CHECKS` | `2` | Full moves the blunder check re-searches down a line. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_LINE_CHECKS` | `2` | Full moves the blunder check re-searches down a line. Not used live: the live check searches deep instead. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_BLUNDER_DROP` | `0.3` | Winning chances (-1..1) a move may lose against the best other move before it counts as a blunder. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_MAX_IDEAS` | `3` | Ideas `play_out` takes per turn; a new idea past it is refused until a rejected submit opens one more. | `server/sturddle_view/play/play_out_caps.py` |
 | `SV_AI_PLAY_OUT_MAX_MOVES` | `2` | The model's own moves per `play_out` idea. | `server/sturddle_view/play/play_out_caps.py` |
 | `SV_AI_MIN_DEPTH` | `10` | `analyze`/`top_moves` per-call depth floor; caller's `depth` clamped up (then capped at `SV_AI_ANALYZE_MAX_DEPTH` if lower). Shallow searches rank candidates poorly. | `server/sturddle_view/play/tools_engine.py` |
-| `SV_AI_RECOMMEND_MARGIN` | `20` | Dominance margin (cp): the engine's best must beat a `recommend_move` pick by more than this to reject it, whatever the standing. | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_RECOMMEND_MARGIN` | `20` | Dominance margin (cp): the engine's best must beat a `recommend_move` pick by more than this to reject it, whatever the standing. Live, a check at max depth swaps in any stronger move instead (margin 0). | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_PLAY_OUT_MARGIN` | `50` | `play_out`: a step fails when the mover's eval drops by more than this (cp); `test_aim`: a reply more than this below the opponent's best is unsound, and the aim is refuted when its best attempt trails the line by more. Wider than the dominance margin, which sits inside depth-to-depth noise. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_AIM_HORIZON` | `3` | `test_aim`: moves of the tested side read off the free line, the aim forced at each where it is legal. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_VERIFIER_MAX_REPLIES` | `2` | `test_aim`: opponent replies one `delegate` may test. | `server/sturddle_view/play/tools_engine.py` |
@@ -176,7 +176,7 @@ source; check the file when a precise value matters.
 | `SV_AI_PLAYBOOK_OPEN_MIN_FILES` | `4` | Playbook structure: open + half-open files needed for `open`. | `server/sturddle_view/play/matchers.py` |
 | `SV_AI_PLAYBOOK_MAX_FRAGMENTS` | `3` | Cap on plan fragments per turn (the repetition note rides outside it). | `server/sturddle_view/llm/playbook.py` |
 | `SV_AI_PLAYBOOK_DIR` | platform config dir `/playbook` | User playbook files (`*.toml`): override shipped plan text by entry id or add entries; bad entries are logged and skipped. | `server/sturddle_view/play/playbook_catalog.py` |
-| `SV_AI_VERIFICATION_DEPTH` | `25` | Floor depth for the end-of-turn recommendation check; searches at least this deep (deeper if the model asked for more). | `server/sturddle_view/play/tools_engine.py` |
+| `SV_AI_VERIFICATION_DEPTH` | `15` | Floor depth for the end-of-turn recommendation check; searches at least this deep (deeper if the model asked for more). | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_TOP_MOVES_MAX_N` | `5` | Hard cap on `top_moves` candidate count; over-large `n` clamped. | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_REPORT_LINE_MAX_PLIES` | `40` | Hard cap on `report_line` continuation length; bounds payload size (no engine search). | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_RELATED_OPENINGS_MAX_N` | `8` | Cap on sibling variations returned per `related_openings` call; a broad family would otherwise flood context. | `server/sturddle_view/play/tools_openings.py` |

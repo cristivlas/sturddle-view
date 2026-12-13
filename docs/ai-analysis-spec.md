@@ -107,8 +107,10 @@ grounding tools `piece_at` / `validate_move` (no engine, no eval -- the
 split keeps raw eval out, not board facts). The verifier registry holds
 the search/inspection tools (`analyze`, `top_moves`, `test_aim`,
 `piece_at`, `validate_move`); both registries
-share one per-turn `search_cache`, so a position searched once isn't
-searched again across them. A cache hit republishes the stored result as
+share one `search_cache`, so a position searched once isn't searched
+again across them. It is kept across turns while the position and the
+analysis engine (binary, args, options) stay the same; refutations are
+cleared each turn. A cache hit republishes the stored result as
 `engine_info`, so the board arrow and Search Lines follow the move now
 under consideration exactly as a live search would.
 
@@ -148,7 +150,9 @@ line (`refutation`) for the narrator to narrate.
 **Red-team hold.** The first accepted `recommend_move` of a turn with no
 prior delegate verdict is held once (`error=red_team_first`) and the
 model is asked to red-team the move first; a stalled model still gets
-its pick on the next attempt. A refutation no `test_aim` backed counts
+its pick on the next attempt. Not held: a move `recommend_move`
+switched in itself (`replaced`), the book move, and a re-accept of the
+turn's recommended move. A refutation no `test_aim` backed counts
 as a verdict (the withheld envelope carries `move_survived`): the aim
 survived the adversarial check. Enforced in the loop, both personas, only
 when `delegate` is registered. This supersedes the earlier
@@ -160,6 +164,8 @@ events forward to the UI (nested under the originating "Verifying line" row
 via `parent_tool_use_id`); its prose/thinking are suppressed. Thinking is
 forced off for the verifier (the engine does the reasoning; thinking only
 adds latency x fan-out and risks Ollama `<think>` leaking into the verdict).
+A model that can't turn thinking off (Anthropic's always-on models) still
+thinks there, at the saved effort.
 
 **Anti-hallucination.** Grounding is prompt-driven plus the tools the
 model can consult: `piece_at` settles a square, `report_line` replays a
@@ -243,6 +249,17 @@ ideas. A move within the margin is accepted even if the engine's pick was
 never played out. The last accepted `recommend_move` is the turn's pick
 and drives the on-board arrow (via the end-of-turn `ai_recommendation`
 verifier search).
+
+**Live games.** A position with no recorded next move (a game in play,
+or a viewed game at its last ply) is live: what follows is unknown.
+There `recommend_move` searches at `SV_AI_ANALYZE_MAX_DEPTH` when the
+model gives no depth or the move is quiet (no capture, check or
+promotion); a lower depth stands only for a forcing move. The blunder
+check and the dominance check share one 2-line MultiPV search (the move
+searched alone only when it isn't in the lines). At max depth a stronger
+move beats the pick at any margin and becomes the recommendation
+(`replaced`, unless it repeats while ahead), its line returned for the
+model to cite as if played out.
 
 **Out of rounds.** `SV_AI_FALLBACK_ROUNDS_LEFT` rounds before the cap, a
 narrator with no pick but a played-out move is told to recommend now; from
