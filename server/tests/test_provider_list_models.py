@@ -325,10 +325,10 @@ def test_endpoint_returns_models_for_gemini(tmp_path, monkeypatch):
         r = c.get("/settings/ai/models")
         assert r.status_code == 200, r.text
         assert sorted(r.json()["models"]) == ["gemini-2.5-flash", "gemini-2.5-pro", "gemma-3"]
-        efforts = {"mode": "toggle", "always_on": False, "efforts": ["low", "medium", "high"]}
+        efforts = {"mode": "toggle", "always_on": False, "efforts": ["", "low", "medium", "high"]}
         assert r.json()["thinking"] == {
             "gemini-2.5-flash": efforts,
-            "gemini-2.5-pro": efforts,
+            "gemini-2.5-pro": {**efforts, "always_on": True},
             "gemma-3": {"mode": "none", "always_on": False, "efforts": []},
         }
 
@@ -351,7 +351,7 @@ def test_endpoint_returns_models_for_openai(tmp_path, monkeypatch):
         assert r.status_code == 200, r.text
         assert r.json()["models"] == ["gpt-5"]
         assert r.json()["thinking"] == {
-            "gpt-5": {"mode": "toggle", "always_on": False, "efforts": ["low", "medium", "high"]},
+            "gpt-5": {"mode": "toggle", "always_on": False, "efforts": ["", "low", "medium", "high"]},
         }
 
 

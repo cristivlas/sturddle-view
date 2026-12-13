@@ -901,7 +901,18 @@ async def _run_lines_search(
         bus=bus, game_id=game_id, cancel_token=cancel_token,
         root_moves=root_moves, multipv=multipv, settings_provider=settings_provider,
     )
+    if not cancelled:
+        log.info("lines search: %s", "; ".join(_line_text(board, i) for i in lines))
     return lines, cancelled
+
+
+def _line_text(board: chess.Board, info: dict) -> str:
+    """One line for the log: rank, depth, mover-POV score, first moves."""
+    pv = (info.get(_PV_KEY) or [])[:PLIES_PER_MOVE * 2]
+    return (
+        f"{info.get(_MULTIPV_KEY, 1)}. depth {info.get(_DEPTH_KEY)} "
+        f"{_pov_text(info, board.turn)} {_numbered_san(board, pv) if pv else '-'}"
+    )
 
 
 async def _run_search(
@@ -1506,13 +1517,17 @@ _REPLACED_NOTE = (
 )
 _WEAKER_NOTE = "A stronger move exists; present {san} as the practical choice."
 _BLUNDER_NOTE = "{orig} is a blunder; {san} is the recommended move."
+_FINAL_NOTE = " Checked at full depth and final."
+_LINE_NOTE = " Its line, in `line`, is yours to cite."
 _STRONGER_NOTE = (
-    "{orig} falls short of {san}; {san} is the recommended move, checked at "
-    "full depth and final. Its line, in `line`, is yours to cite."
+    "{orig} falls short of {san}; {san} is the recommended move." + _FINAL_NOTE + _LINE_NOTE
 )
 # Public: an accepted recommend_move whose move isn't the one submitted --
 # the coordinator's red-team hold skips it.
 REPLACED_KEY = "replaced"
+# Public: the server put its own move in place at full depth; nothing is left
+# to check -- the coordinator refuses further tool calls this turn.
+FINAL_KEY = "final"
 _WEAKER_THAN_BEST_KEY = "weaker_than_best"
 
 
@@ -2047,6 +2062,7 @@ def make_recommend_move_tool(
         notes: list[str] = []
         model_pick = parsed
         swap_line: str | None = None
+        final_pick = False
         if play_out_record is not None and not play_out_record.played_out(parsed):
             best = play_out_record.best_first_move() if fallback else None
             if best is None:
@@ -2093,59 +2109,97 @@ def make_recommend_move_tool(
             depth = max_depth
             limit = chess.engine.Limit(depth=depth)
         log.info("recommend %s: live=%s depth=%s", san, live, depth)
+
+        def take_line(info: dict) -> tuple[dict, dict]:
+            """`info`'s move as the pick, its line handed over as if played out."""
+            nonlocal parsed, san, swap_line
+            parsed = _best_move(info)
+            san = board.san(parsed)
+            pv = info.get(_PV_KEY) or [parsed]
+            swap_line = _numbered_san(board, pv[:PLIES_PER_MOVE * PLAY_OUT_MAX_MOVES])
+            if play_out_record is not None:
+                play_out_record.note_first_move(parsed, _mover_cp(info.get(_SCORE_KEY), board.turn))
+            return info, info
+
         try:
-            blunder, cancelled = await find_blunder(
-                cache, engine_launcher, board, parsed, game, limit, live=live, **search_kw,
-            )
-            if cancelled:
-                return {_CANCELLED_KEY: True}
+            searched = None
+            final = live and depth >= max_depth
+            if final:
+                # at max depth a move outside the top lines is beaten by the
+                # best: no search of the move on its own
+                lines, cancelled = await cache.get_or_search_lines(
+                    engine_launcher, board.copy(stack=False), limit, _MIN_LINES, **search_kw,
+                )
+                if cancelled:
+                    return {_CANCELLED_KEY: True}
+                top = [i for i in lines if i.get(_PV_KEY)]
+                best = top[0][_PV_KEY][0] if top else None
+                if (
+                    best is not None and parsed not in [i[_PV_KEY][0] for i in top]
+                    and not repeats_ahead(board.san(best))
+                ):
+                    log.info(
+                        "recommend %s: not in the top lines, %s is the pick", san, board.san(best),
+                    )
+                    notes.append(_STRONGER_NOTE.format(orig=san, san=board.san(best)))
+                    searched, final_pick = take_line(top[0]), True
+            blunder = None
+            if searched is None:
+                blunder, cancelled = await find_blunder(
+                    cache, engine_launcher, board, parsed, game, limit, live=live, **search_kw,
+                )
+                if cancelled:
+                    return {_CANCELLED_KEY: True}
             if blunder is not None:
+                other_info, alt = None, None
+                if live and (final or fallback):
+                    # the check's own best other line, read before the
+                    # refutation changes the search's key (then a cache hit)
+                    _, _, other_info, cancelled = await _root_lines(
+                        cache, engine_launcher, board, parsed, limit, **search_kw,
+                    )
+                    if cancelled:
+                        return {_CANCELLED_KEY: True}
+                    alt = _best_move(other_info)
                 cache.refute(board, parsed, blunder)
-                if not fallback:
+                swap = final and alt is not None and not repeats_ahead(board.san(alt))
+                if not fallback and not swap:
                     if play_out_record is not None:
                         play_out_record.grant_idea()
                     line = refutation_san(board, blunder)
                     return rejected(board, parsed, _BLUNDER_REASON.format(line=line))
-                # refuted moves are left out: the search's best is the next pick
-                if live:
-                    best_info, _, _, cancelled = await _root_lines(
-                        cache, engine_launcher, board, parsed, limit, **search_kw,
-                    )
+                if alt is not None:
+                    note = _BLUNDER_NOTE.format(orig=san, san=board.san(alt))
+                    notes.append(note + (_FINAL_NOTE if final else "") + _LINE_NOTE)
+                    searched, final_pick = take_line(other_info), final
                 else:
+                    # refuted moves are left out: the search's best is the next pick
                     best_info, cancelled = await cache.get_or_search(
                         engine_launcher, board.copy(stack=False), limit, **search_kw,
                     )
-                if cancelled:
-                    return {_CANCELLED_KEY: True}
-                best = _best_move(best_info)
-                notes.append(_BLUNDER_NOTE.format(orig=san, san=board.san(best)))
-                parsed, san = best, board.san(best)
-            if not live:
+                    if cancelled:
+                        return {_CANCELLED_KEY: True}
+                    best = _best_move(best_info)
+                    notes.append(_BLUNDER_NOTE.format(orig=san, san=board.san(best)))
+                    parsed, san = best, board.san(best)
+            if searched is None and not live:
                 searched = await _dominance_searches(
                     cache, engine_launcher, board, parsed, limit, **search_kw,
                 )
-            else:
+            elif searched is None:
                 best_info, cand_info, _, cancelled = await _root_lines(
                     cache, engine_launcher, board, parsed, limit, **search_kw,
                 )
                 searched = None if cancelled else (best_info, cand_info)
                 rival = _best_move(best_info) if searched else None
                 if (
-                    rival is not None and rival != parsed and depth >= max_depth
+                    rival is not None and rival != parsed and final
                     and not repeats_ahead(board.san(rival))
                     and _is_dominated(parsed, best_info, cand_info, board.turn, 0)
                 ):
-                    # nothing deeper to search: the stronger move is the pick,
-                    # its line handed over as if played out
+                    # nothing deeper to search: the stronger move is the pick
                     notes.append(_STRONGER_NOTE.format(orig=san, san=board.san(rival)))
-                    parsed, san = rival, board.san(rival)
-                    searched = (best_info, best_info)
-                    pv = best_info.get(_PV_KEY) or [rival]
-                    swap_line = _numbered_san(board, pv[:PLIES_PER_MOVE * PLAY_OUT_MAX_MOVES])
-                    if play_out_record is not None:
-                        play_out_record.note_first_move(
-                            rival, _mover_cp(best_info.get(_SCORE_KEY), board.turn),
-                        )
+                    searched, final_pick = take_line(best_info), True
         except _SearchError as err:
             return tool_error(err.kind, err.detail)
         if searched is None:
@@ -2172,6 +2226,8 @@ def make_recommend_move_tool(
             result_common[REPLACED_KEY] = True
         if swap_line is not None:
             result_common[LINE_KEY] = swap_line
+        if final_pick:
+            result_common[FINAL_KEY] = True
         return accepted(board, parsed, **result_common)
 
     return recommend_move

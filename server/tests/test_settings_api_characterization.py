@@ -92,7 +92,6 @@ def test_enum_field_rejects_invalid(client, field, invalid):
     "play_show_eval_graph",
     "view_show_pgn_comments",
     "ai_enabled",
-    "ai_thinking_enabled",
 ])
 def test_boolean_field_round_trips(client, field):
     assert _put(client, {field: True}).status_code == 200

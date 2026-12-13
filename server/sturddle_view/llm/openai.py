@@ -56,12 +56,11 @@ _NON_CHAT_MARKERS = (
     "embedding", "instruct", "deep-research",
 )
 
-# Reasoning efforts on offer when thinking is on, the default first: "low"
-# turns it on without the larger budgets that dominate latency. Values are
-# model-dependent and /models says nothing about them; these three are the
-# common ground of the documented models. Summaries feed the Thinking block. Off
-# sends no reasoning field -- the model's default, since some models can't
-# turn reasoning off at all.
+# Reasoning efforts on offer, the model's default first. Values are
+# model-dependent and /models says nothing about them; these are the
+# common ground of the documented models. Summaries feed the Thinking block.
+# Off sends no reasoning field -- the model's default, since some models
+# can't turn reasoning off at all.
 _REASONING_SUMMARY = "auto"
 
 _ITEM_FUNCTION_CALL = "function_call"
@@ -238,7 +237,9 @@ class OpenAIProvider(LLMProvider):
         # `thinking=False` forces it off for this call (verifier sub-runs);
         # otherwise honor the provider default.
         if thinking is not False and self._thinking_enabled:
-            body["reasoning"] = {"effort": self._thinking_effort, "summary": _REASONING_SUMMARY}
+            body["reasoning"] = {"summary": _REASONING_SUMMARY}
+            if self._thinking_effort:
+                body["reasoning"]["effort"] = self._thinking_effort
 
         return self._stream_round(body, transcript, round_index)
 

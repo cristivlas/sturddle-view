@@ -279,52 +279,54 @@ async def test_stream_without_key_raises(monkeypatch):
         await _drain(p)
 
 
-@pytest.mark.asyncio
-async def test_thinking_off_omits_reasoning_effort(monkeypatch):
-    cls = _install_stream(monkeypatch)
-    p = GeminiProvider(api_key="k", model="m", thinking_enabled=False)
-    await _drain(p)
-    assert "reasoning_effort" not in cls.last_body
+def _thinking_config(body):
+    return body.get("extra_body", {}).get("google", {}).get("thinking_config")
 
 
-@pytest.mark.asyncio
-async def test_thinking_enabled_sets_reasoning_effort(monkeypatch):
-    cls = _install_stream(monkeypatch)
-    p = GeminiProvider(api_key="k", model="m", thinking_enabled=True)
-    await _drain(p)
-    assert cls.last_body["reasoning_effort"] == "low"
-
-
-@pytest.mark.parametrize("effort, sent", [
-    ("medium", "medium"),
-    ("xhigh", "low"),  # not a level offered here: the default
+@pytest.mark.parametrize("model, sent", [
+    ("gemini-2.5-flash", "none"),  # thinks by default: off is asked for
+    ("m", None),
 ])
 @pytest.mark.asyncio
-async def test_thinking_effort_setting_reaches_the_wire(monkeypatch, effort, sent):
+async def test_thinking_off(monkeypatch, model, sent):
     cls = _install_stream(monkeypatch)
-    p = GeminiProvider(api_key="k", model="m", thinking_enabled=True, thinking_effort=effort)
+    await _drain(GeminiProvider(api_key="k", model=model, thinking_enabled=False))
+    assert cls.last_body.get("reasoning_effort") == sent
+    assert _thinking_config(cls.last_body) is None
+
+
+@pytest.mark.parametrize("model, effort, config", [
+    ("gemini-2.5-flash", "", {"thinking_budget": 1024}),  # may default to off: on needs a level
+    ("gemini-2.5-pro", "", {}),  # nothing saved: the model's default
+    ("gemini-2.5-flash", "medium", {"thinking_budget": 8192}),
+    ("gemini-3-flash-preview", "high", {"thinking_level": "high"}),
+    ("gemini-3-flash-preview", "xhigh", {}),  # not offered: the model's default
+    ("gemini-flash-lite-latest", "high", {"thinking_level": "high"}),  # alias: newest family
+    ("gemma-3", "high", {}),  # unknown family: the model's default
+])
+@pytest.mark.asyncio
+async def test_thinking_on_asks_for_thoughts(monkeypatch, model, effort, config):
+    cls = _install_stream(monkeypatch)
+    p = GeminiProvider(api_key="k", model=model, thinking_enabled=True, thinking_effort=effort)
     await _drain(p)
-    assert cls.last_body["reasoning_effort"] == sent
-
-
-@pytest.mark.asyncio
-async def test_thinking_false_override_forces_off(monkeypatch):
-    # Verifier sub-runs pass thinking=False to suppress reasoning even
-    # when the provider has thinking enabled.
-    cls = _install_stream(monkeypatch)
-    p = GeminiProvider(api_key="k", model="m", thinking_enabled=True)
-    await _drain(p, thinking=False)
+    assert _thinking_config(cls.last_body) == {**config, "include_thoughts": True}
     assert "reasoning_effort" not in cls.last_body
 
 
+@pytest.mark.parametrize("kwargs", [{"thinking": False}, {"force_tool_call": True}])
 @pytest.mark.asyncio
-async def test_forced_tool_call_drops_reasoning(monkeypatch):
+async def test_thinking_suppressed(monkeypatch, kwargs):
+    # verifier sub-runs / forced tool calls: off where the model allows,
+    # else just the effort, without the thoughts
     cls = _install_stream(monkeypatch)
-    p = GeminiProvider(api_key="k", model="m", thinking_enabled=True)
     tools = [{"name": "t", "description": "d", "input_schema": {"type": "object"}}]
-    await _drain(p, tools=tools, force_tool_call=True)
-    assert cls.last_body["tool_choice"] == "required"
-    assert "reasoning_effort" not in cls.last_body
+    p = GeminiProvider(api_key="k", model="gemini-2.5-flash", thinking_enabled=True)
+    await _drain(p, tools=tools, **kwargs)
+    assert cls.last_body["reasoning_effort"] == "none"
+    p = GeminiProvider(api_key="k", model="gemini-3-pro-preview", thinking_enabled=True,
+                       thinking_effort="low")
+    await _drain(p, tools=tools, **kwargs)
+    assert _thinking_config(cls.last_body) == {"thinking_level": "low"}
 
 
 @pytest.mark.asyncio

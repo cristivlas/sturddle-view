@@ -213,26 +213,26 @@ async def test_thinking_off_sends_no_reasoning(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_thinking_on_requests_low_effort_with_summary(monkeypatch):
+async def test_thinking_on_requests_summary(monkeypatch):
     cls = _install_stream(monkeypatch)
     p = OpenAIProvider(api_key="k", model="m", thinking_enabled=True)
     await _drain(p, tools=TOOLS, force_tool_call=True)
-    assert cls.last_body["reasoning"] == {"effort": "low", "summary": "auto"}
+    assert cls.last_body["reasoning"] == {"summary": "auto"}
     await _drain(p, thinking=False)
     assert "reasoning" not in cls.last_body
 
 
 @pytest.mark.parametrize("effort, sent", [
-    ("high", "high"),
-    ("", "low"),      # nothing saved: the default
-    ("max", "low"),   # not a level offered here
+    ("high", {"effort": "high"}),
+    ("", {}),      # nothing saved: the model's default
+    ("max", {}),   # not a level offered here
 ])
 @pytest.mark.asyncio
 async def test_thinking_effort_setting_reaches_the_wire(monkeypatch, effort, sent):
     cls = _install_stream(monkeypatch)
     p = OpenAIProvider(api_key="k", model="m", thinking_enabled=True, thinking_effort=effort)
     await _drain(p)
-    assert cls.last_body["reasoning"] == {"effort": sent, "summary": "auto"}
+    assert cls.last_body["reasoning"] == {**sent, "summary": "auto"}
 
 
 class _RefusingResponse(_StreamResponse):

@@ -198,7 +198,6 @@ THINKING_BUDGET_TOKENS_KEY = "budget_tokens"
 THINKING_EFFORT_KEY = "effort"
 # Entry fields with a global default, by the Settings attribute holding it.
 _GLOBAL_THINKING_ATTRS = {
-    THINKING_ENABLED_KEY: "ai_thinking_enabled",
     THINKING_BUDGET_TOKENS_KEY: "ai_thinking_budget_tokens",
 }
 # Union over providers; "" = the provider's default. A provider ignores a
@@ -247,7 +246,6 @@ PERSISTED_FIELDS = (
     AI_PROVIDER_KEY,
     AI_MODELS_KEY,
     AI_BASE_URL_KEY,
-    AI_THINKING_ENABLED_KEY,
     AI_THINKING_BUDGET_TOKENS_KEY,
     AI_THINKING_KEY,
     AI_MAX_TOOL_ROUNDS_KEY,
@@ -386,13 +384,8 @@ class Settings(BaseSettings):
     # schema -- new keys appear automatically.
     ai_models: dict[str, str] = Field(default_factory=dict)
     ai_base_url: str = ""
-    # Extended thinking / native reasoning. When True, the provider asks
-    # the model to think before answering. Anthropic uses the `thinking`
-    # body field; Ollama switches to the native /api/chat endpoint with
-    # think=true. budget_tokens applies to Anthropic's enabled mode.
-    # These two are the defaults for a model with nothing saved in
-    # ai_thinking (they were the one global setting before it).
-    ai_thinking_enabled: bool = False
+    # Anthropic's thinking budget for a model with nothing saved in
+    # ai_thinking (such a model starts with thinking off).
     ai_thinking_budget_tokens: int = _DEFAULT_AI_THINKING_BUDGET_TOKENS
     # Per-model thinking memory: provider -> model id -> {enabled,
     # budget_tokens, effort}, each key present only once saved. Read and
@@ -429,7 +422,7 @@ class Settings(BaseSettings):
         """Thinking settings of the current provider + model."""
         saved = self.ai_thinking.get(self.ai_provider, {}).get(self.ai_model, {})
         return {
-            THINKING_ENABLED_KEY: self.ai_thinking_enabled,
+            THINKING_ENABLED_KEY: False,
             THINKING_BUDGET_TOKENS_KEY: self.ai_thinking_budget_tokens,
             THINKING_EFFORT_KEY: "",
             **saved,

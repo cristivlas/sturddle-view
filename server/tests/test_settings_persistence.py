@@ -38,11 +38,9 @@ def test_save_does_not_leak_secret_token(tmp_path):
 def test_ai_thinking_per_model_round_trip(tmp_path):
     p = tmp_path / "settings.json"
     s = Settings()
-    # the pre-per-model global: the default of a model with nothing saved
-    s.ai_thinking_enabled = True
     s.ai_provider = "anthropic"
     s.ai_model = "claude-a"
-    s.set_ai_model_thinking("enabled", False)
+    s.set_ai_model_thinking("enabled", True)
     s.set_ai_model_thinking("effort", "high")
     s.ai_model = "claude-b"
     s.set_ai_model_thinking("budget_tokens", 2048)
@@ -50,15 +48,15 @@ def test_ai_thinking_per_model_round_trip(tmp_path):
 
     fresh = Settings()
     fresh.apply_persisted(p)
-    assert fresh.ai_model_thinking == {"enabled": True, "budget_tokens": 2048, "effort": ""}
+    assert fresh.ai_model_thinking == {"enabled": False, "budget_tokens": 2048, "effort": ""}
     fresh.ai_model = "claude-a"
     assert fresh.ai_model_thinking == {
-        "enabled": False, "budget_tokens": fresh.ai_thinking_budget_tokens, "effort": "high",
+        "enabled": True, "budget_tokens": fresh.ai_thinking_budget_tokens, "effort": "high",
     }
     # same model id under another provider is another entry
     fresh.ai_provider = "ollama"
     fresh.ai_model = "claude-a"
-    assert fresh.ai_model_thinking["enabled"] is True
+    assert fresh.ai_model_thinking["enabled"] is False
     assert fresh.ai_model_thinking["effort"] == ""
 
 

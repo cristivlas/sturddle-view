@@ -116,6 +116,7 @@ from .tools_engine import (
     PLAY_OUT_IDEA_KEY,
     PLAY_OUT_TOOL_NAME,
     RECOMMEND_MOVE_TOOL_NAME,
+    FINAL_KEY,
     REPLACED_KEY,
     REFUTED_KEY,
     REPORT_LINE_TOOL_NAME,
@@ -271,6 +272,11 @@ _RECOMMEND_NUDGE_PROMPTS = {
 # Sent once when recommend_move is accepted but the model skips the
 # analysis (small models treat the call as the end). One-shot. {san}
 # names the recorded move so the prose can't drift to another.
+# After a final pick (FINAL_KEY): tool calls are refused, the second refusal
+# also carries the post-recommend nudge, the third ends the turn.
+_MOVE_FINAL_ERROR = "move_final"
+_MOVE_FINAL_DETAIL = "the recommended move is final; no more tool calls -- explain it now"
+_FINAL_REFUSALS_MAX = 2
 _POST_RECOMMEND_NUDGE = (
     "{san} is the recommended move. Explain it now: why {san} is best and "
     "the plan it serves, in a few sentences."
@@ -1011,6 +1017,10 @@ class _LoopState:
     # closing conclusion); gates the post-recommend nudge.
     prose_after_recommend: bool = False
     post_recommend_nudge_sent: bool = False
+    # recommend_move settled the move at full depth (FINAL_KEY); rounds whose
+    # tool calls were refused since.
+    final_pick: bool = False
+    final_refusals: int = 0
     # One-shot: after the corrective, a re-asserted wrong move is struck.
     mismatch_nudge_sent: bool = False
     verdict_nudge_sent: bool = False
@@ -1046,6 +1056,8 @@ class _Round:
     # event so the client shows it correctly on replay (a client-side
     # Date.now() delta collapses to ~0 when replay fires at once).
     think_timer: _ThinkTimer = field(default_factory=_ThinkTimer)
+    # A tool call this round was refused: the move is final.
+    refused: bool = False
 
     @property
     def had_text(self) -> bool:
@@ -1604,6 +1616,8 @@ class AIAnalysisCoordinator:
             correction = await self._check_round_prose(config, st, rnd)
             if rnd.pending_tools:
                 await self._dispatch_round_tools(messages, config, st, rnd, correction)
+                if rnd.refused and self._after_final_refusal(messages, st, rnd):
+                    break
                 continue
             if correction is not None:
                 # A mismatch blocks natural exit: append the round's prose and
@@ -1625,6 +1639,23 @@ class AIAnalysisCoordinator:
             rounds=st.rounds,
             aim_tests=st.aim_tests,
         )
+
+    def _after_final_refusal(
+        self, messages: list[Message], st: _LoopState, rnd: _Round,
+    ) -> bool:
+        """A round whose tool calls were refused after a final pick. True ends
+        the turn: prose came with the calls, or the nudge was ignored."""
+        st.final_refusals += 1
+        if rnd.had_text or st.final_refusals > _FINAL_REFUSALS_MAX:
+            log.info("final pick: ending the turn after %d refusals", st.final_refusals)
+            st.round_cap_hit = False
+            return True
+        if st.final_refusals == _FINAL_REFUSALS_MAX and not st.post_recommend_nudge_sent:
+            st.post_recommend_nudge_sent = True
+            messages.append(_harness_message(
+                _POST_RECOMMEND_NUDGE.format(san=st.recommended_san or "the move"),
+            ))
+        return False
 
     def _maybe_fall_back(
         self,
@@ -1953,8 +1984,11 @@ class AIAnalysisCoordinator:
         # Single-slot dedup. Cache hit returns the prior result
         # without re-dispatching and without a duplicate UI dot.
         key = self._dedup_key(pending_tool)
+        refuse = st.final_pick
+        rnd.refused = rnd.refused or refuse
         cache_hit = (
-            key is not None
+            not refuse
+            and key is not None
             and st.last_call is not None
             and st.last_call[0] == key
         )
@@ -1988,7 +2022,9 @@ class AIAnalysisCoordinator:
             )
             try:
                 with reporting_progress(reporter):
-                    if _repeats_idea(pending_tool, stepped):
+                    if refuse:
+                        tool_output = tool_error(_MOVE_FINAL_ERROR, _MOVE_FINAL_DETAIL)
+                    elif _repeats_idea(pending_tool, stepped):
                         tool_output = tool_error(
                             _ONE_STEP_PER_IDEA_ERROR, _ONE_STEP_PER_IDEA_DETAIL,
                         )
@@ -2084,14 +2120,16 @@ class AIAnalysisCoordinator:
                 st.recommended_uci = tool_output["uci"]
                 st.recommended_depth = tool_output.get("depth")
                 st.recommended_san = tool_output.get("san")
+                st.final_pick = bool(tool_output.get(FINAL_KEY))
                 if st.recommended_uci == config.book_move_uci:
                     log.info("book move accepted (%s): %s", mode, st.recommended_uci)
                 # A conclusion alongside the accepting call counts -- no
-                # separate post-move round needed. Prose in a later round
-                # is handled at the natural-exit check.
-                if rnd.had_text:
+                # separate post-move round needed, unless the server switched
+                # the move (that prose concluded on another one). Prose in a
+                # later round is handled at the natural-exit check.
+                if rnd.had_text and not tool_output.get(REPLACED_KEY):
                     st.prose_after_recommend = True
-            elif tool_output.get(ERROR_KEY) != _RED_TEAM_FIRST_ERROR:
+            elif tool_output.get(ERROR_KEY) not in (_RED_TEAM_FIRST_ERROR, _MOVE_FINAL_ERROR):
                 st.consecutive_recommend_failures += 1
         await config.transcript.tool_result(
             round_index, pending_tool.tool_use_id, tool_output
