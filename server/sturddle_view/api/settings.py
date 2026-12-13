@@ -44,6 +44,7 @@ from ..config import (
     PLAYER_NAME_KEY,
     PLAY_EVAL_POV_KEY,
     PLAY_SHOW_EVAL_GRAPH_KEY,
+    PROVIDER_OLLAMA,
     RIBBON_SIDE_KEY,
     TC_INCREMENT_KEY,
     TC_INITIAL_KEY,
@@ -469,6 +470,14 @@ async def list_ai_models(request: Request) -> dict:
     free-text input + display the message.
     """
     factory = require_ai_provider_factory(request)
+    s = request.app.state.settings
+    # hosted lists are kept for the server's lifetime, per key (a restart
+    # picks up new models); Ollama is local and cheap: always asked
+    cacheable = (s.ai_provider or "").lower() != PROVIDER_OLLAMA
+    cache_key = (s.ai_provider, s.ai_api_key)
+    cache = _ai_models_cache(request)
+    if cacheable and cache_key in cache:
+        return cache[cache_key]
     try:
         provider = factory()
     except Exception as e:
@@ -484,4 +493,15 @@ async def list_ai_models(request: Request) -> dict:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e)) from e
     # model id -> the thinking controls it takes (LLMProvider.thinking_caps);
     # the Settings dialog offers only those.
-    return {"models": models, "thinking": provider.thinking_caps(models)}
+    result = {"models": models, "thinking": provider.thinking_caps(models)}
+    if cacheable:
+        cache[cache_key] = result
+    return result
+
+
+def _ai_models_cache(request: Request) -> dict:
+    """/ai/models results per (provider, key), on the app."""
+    state = request.app.state
+    if not hasattr(state, "ai_models_cache"):
+        state.ai_models_cache = {}
+    return state.ai_models_cache
