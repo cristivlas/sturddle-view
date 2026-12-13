@@ -593,7 +593,6 @@ wa-switch { --wa-focus-ring: var(--wa-focus-ring-style) var(--wa-focus-ring-widt
 .play-ai-thinking-body {
   margin-top: 4px;
   padding: 6px 8px;
-  border-left: 2px solid var(--wa-color-neutral-fill-loud, #888);
   white-space: pre-wrap;
   word-break: break-word;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
