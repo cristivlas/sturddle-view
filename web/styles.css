@@ -1415,6 +1415,7 @@ wa-dialog:has(.import-pos-form)::part(body) {
 .import-pos-status.ok { color: var(--fg); background: var(--row-bg-selected); }
 .import-pos-status.err { color: var(--status-err-fg); background: var(--status-err-bg); }
 .import-pos-status.muted { background: transparent; color: var(--muted); }
+.import-at-end { margin-inline-end: auto; }
 .import-pos-playas { display: flex; align-items: center; gap: 12px; }
 .import-pos-playas-label { font-size: 0.9rem; color: var(--wa-color-neutral-700, #555); }
 /* Split header/body table pattern: every resizable list below (Openings,

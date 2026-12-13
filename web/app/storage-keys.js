@@ -20,6 +20,7 @@ export const STORAGE_KEY = {
 
   // Import dialog recents cache.
   IMPORT_RECENTS: "sturddle:import:recent",
+  IMPORT_OPEN_AT_END: "sturddle:import:openAtEnd",
   OPENINGS_LAYOUT: "sturddle:openings:layout",
   OPENINGS_SORT: "sturddle:openings:sort",
 

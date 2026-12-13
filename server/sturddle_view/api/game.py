@@ -77,6 +77,7 @@ _TEXT_KEY = "text"
 _FEN_KEY = FEN_KEY
 _OPENING_KEY = "opening"
 _LAND_AT_PLY_KEY = "land_at_ply"
+_LAND_AT_END_KEY = "land_at_end"
 _COMMENT_TEXT_KEY = "comment_text"
 _DETECTED_FORMAT_KEY = "detected_format"
 _CHILDREN_KEY = "children"
@@ -139,6 +140,14 @@ def _land_at_ply(payload: dict) -> int | None:
         return None
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
         raise bad_request(f"'{_LAND_AT_PLY_KEY}' must be a non-negative integer")
+    return raw
+
+
+def _land_at_end(payload: dict) -> bool:
+    """Optional flag: land the view cursor on the last ply."""
+    raw = payload.get(_LAND_AT_END_KEY, False)
+    if not isinstance(raw, bool):
+        raise bad_request(f"'{_LAND_AT_END_KEY}' must be a boolean")
     return raw
 
 
@@ -340,7 +349,8 @@ async def import_validate(payload: dict) -> dict:
 
 @remote_router.post("/import")
 async def import_game(payload: dict, request: Request) -> dict:
-    """Import a FEN or PGN into VIEW MODE at the start (or `land_at_ply`).
+    """Import a FEN or PGN into VIEW MODE at the start (or `land_at_ply`,
+    or the last ply with `land_at_end`).
 
     The user inspects via /game/view/* navigation; exit view by calling
     /game/view/play-from-here, which seeds a fresh play game from the
@@ -395,6 +405,11 @@ async def import_game(payload: dict, request: Request) -> dict:
     # round-trip, which avoids an animation flicker when the FEN at the
     # target ply is identical to what was on screen.
     land_at_ply = _land_at_ply(payload)
+    # import dialog's "open at end": the client doesn't know the move count
+    if _land_at_end(payload):
+        if land_at_ply is not None:
+            raise bad_request(f"'{_LAND_AT_PLY_KEY}' and '{_LAND_AT_END_KEY}' are exclusive")
+        land_at_ply = len(pos.moves_uci)
     await _cancel_ai_analysis(request)
     with _runtime_error_is_bad_request():
         game_id = await hve.enter_view_mode(

@@ -1644,9 +1644,10 @@ async function onImportImpl(state) {
     playingGameId: _playInProgress && !state.viewing ? state.viewingGameId : null,
   });
   if (!result) return;
-  // Same game already in view -- stay put, no re-import needed.
+  // Same game already in view -- no re-import needed (still honor "open at end").
   if (state.viewing && result.hash && result.hash === _viewingHash) {
     if (state.viewingGameId) toast(`Viewing ${state.viewingGameId}`);
+    if (result.atEnd) doViewNav(state, "/game/view/last");
     return;
   }
   // Different game while viewing -- confirm before replacing. A live clone
@@ -1656,12 +1657,15 @@ async function onImportImpl(state) {
   })) return;
   try {
     closeAi();
+    state.importAtEnd = !!result.atEnd;
     const r = await state.ctx.api("POST", "/game/import", {
       format: result.format, text: result.text, opening: result.opening || undefined,
+      land_at_end: result.atEnd || undefined,
     });
     state.view.setGameId(r.game_id);
     state.ctx.api("POST", "/game/sync", {}).catch(() => {});
   } catch (e) {
+    state.importAtEnd = false;
     if (apiErrorObject(e)?.error === ERR_IN_PROGRESS) {
       toast(MSG.IMPORT_IN_PROGRESS, { variant: VARIANT_WARNING });
     } else {
@@ -2140,9 +2144,12 @@ function handleBusEvent(state, ai, aiCtx, evt) {
         const autoEntry = !wasViewing && state.autoViewFromGameOver;
         state.autoViewFromGameOver = false;
         if (!wasViewing || gameChanged) {
+          // the user asked for the end; the finished badge shows the result
+          const importAtEnd = state.importAtEnd;
+          state.importAtEnd = false;
           // The play-mode dialog already announced the result; start the
           // view session with the game-over toast spent.
-          state.viewGameOverAlertShown = autoEntry;
+          state.viewGameOverAlertShown = autoEntry || importAtEnd;
           state.dismissGameOverToast?.();
           state.dismissGameOverToast = null;
           // Game switched: clear stale x-game state + close live toasts BEFORE
@@ -2330,6 +2337,7 @@ export const playPerspective = {
       gameTcIncrement: null,
       viewGameOverAlertShown: false,
       autoViewFromGameOver: false,
+      importAtEnd: false,
       dismissGameOverToast: null,
       // Edit-mode staged annotation: null=no change, ""=clear, "text"=set at
       // entry ply. Reset on each edit entry and on /edit/cancel.

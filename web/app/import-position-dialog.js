@@ -44,6 +44,7 @@ const ANALYSIS_WARNING = "Analysis will be closed.";
 const CONFIRM_TRUNC_MAX = 46;
 const RECENT_TRUNC_MAX = 40;
 const DIALOG_TITLE = "Import";
+const OPEN_AT_END_LABEL = "Open at end";
 const MANAGE_DISCARD_MSG = "Discard the text you entered and open Settings?";
 const MANAGE_OK_LABEL = "Open Settings";
 // Recents row end-slot buttons: trash, or a gear on a row with forks.
@@ -646,7 +647,7 @@ function openingFromLabel(label) {
   return m ? { eco: m[1], name: m[2] } : null;
 }
 
-/** Show import dialog; resolves to {format, text, hash, summary} on Open,
+/** Show import dialog; resolves to {format, text, hash, summary, atEnd} on Open,
  *  or null on cancel. The dialog validates via /game/import/validate (parse
  *  errors surface inline) but does NOT import -- the caller owns the import
  *  POST so it can do hash comparison and confirmation first. */
@@ -730,7 +731,16 @@ export function showImportPositionDialog({ api, viewingHash = null, playingGameI
         fileInput.value = "";
       });
       fileBtn.slot = "footer";
-      dialog.append(fileBtn, fileInput);
+
+      // FEN has no moves to scrub through; shown on PGN / Openings only.
+      const atEndSw = document.createElement("wa-switch");
+      atEndSw.slot = "footer";
+      atEndSw.size = "small";
+      atEndSw.className = "import-at-end";
+      atEndSw.textContent = OPEN_AT_END_LABEL;
+      atEndSw.checked = loadJson(STORAGE_KEY.IMPORT_OPEN_AT_END, false) === true;
+      atEndSw.addEventListener("change", () => saveJson(STORAGE_KEY.IMPORT_OPEN_AT_END, atEndSw.checked));
+      dialog.append(atEndSw, fileBtn, fileInput);
 
       // Loads a recents pick into the matching tab's textarea. Passed to
       // the recents dropdown so it stays unaware of the textarea map.
@@ -763,6 +773,11 @@ export function showImportPositionDialog({ api, viewingHash = null, playingGameI
         const panelRect = panelBodies[TAB.PGN].getBoundingClientRect();
         const labelRect = labelText.getBoundingClientRect();
         recentSel.style.marginInlineStart = `${Math.max(0, panelRect.left - labelRect.right)}px`;
+        // margin-inline-end:auto pins it left; reset first so the measure
+        // reads the footer's own start edge.
+        atEndSw.style.marginInlineStart = "0px";
+        const swRect = atEndSw.getBoundingClientRect();
+        atEndSw.style.marginInlineStart = `${Math.max(0, panelRect.left - swRect.left)}px`;
       };
       dialog.addEventListener("wa-after-show", () => requestAnimationFrame(alignRecentSel), { once: true });
 
@@ -789,6 +804,7 @@ export function showImportPositionDialog({ api, viewingHash = null, playingGameI
           panelBodies[name].append(status);
         }
         fileBtn.style.display = name === TAB.PGN ? "" : "none";
+        atEndSw.style.visibility = name === TAB.FEN ? "hidden" : "";
         if (name === TAB.OPENINGS) {
           openings.load();
           requestAnimationFrame(openings.measureRibbon);
@@ -838,7 +854,10 @@ export function showImportPositionDialog({ api, viewingHash = null, playingGameI
             ];
             saveRecentsCache(ctx.recentsCache);
           }
-          resolve({ format: fmt, text, hash: r.hash, summary, opening });
+          resolve({
+            format: fmt, text, hash: r.hash, summary, opening,
+            atEnd: ctx.format !== TAB.FEN && atEndSw.checked,
+          });
         } catch (e) {
           ctx.submitting = false;
           setStatus(apiErrorDetail(e), STATUS.ERR);
