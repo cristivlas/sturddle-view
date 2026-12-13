@@ -335,3 +335,23 @@ async def test_custom_base_url_trailing_slash_trimmed(monkeypatch):
     p = GeminiProvider(api_key="k", model="m", base_url="http://proxy/v1beta/openai/")
     await _drain(p)
     assert cls.last_url == "http://proxy/v1beta/openai/chat/completions"
+
+
+@pytest.mark.parametrize("model, enabled, effort, shown", [
+    ("gemini-3-flash-preview", True, "high", "high"),
+    ("gemini-3-flash-preview", False, "medium", "medium"),  # always thinks
+    ("gemini-2.5-flash", False, "high", ""),                 # off
+    ("gemini-2.5-flash", True, "", "low"),                   # on needs a level
+    ("gemini-2.5-pro", True, "", ""),                        # the model's default
+    ("gemma-3", True, "high", ""),                           # unknown family
+])
+@pytest.mark.asyncio
+async def test_effort_in_force_matches_what_a_round_sends(monkeypatch, model, enabled, effort, shown):
+    cls = _install_stream(monkeypatch)
+    p = GeminiProvider(api_key="k", model=model, thinking_enabled=enabled, thinking_effort=effort)
+    assert await p.effort_in_force() == shown
+    await _drain(p)
+    config = _thinking_config(cls.last_body) or {}
+    sent = config.get("thinking_level") or {1024: "low", 8192: "medium", 24576: "high"}.get(
+        config.get("thinking_budget"), "")
+    assert sent == shown

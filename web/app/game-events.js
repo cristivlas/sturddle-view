@@ -19,6 +19,7 @@ export const KIND = {
   AI_POSITION_NOTE:      "ai_position_note",
   AI_OPENING_LINKS:      "ai_opening_links",
   AI_USAGE:              "ai_usage",
+  AI_TURN_INFO:          "ai_turn_info",
   REMOTE_CONNECTED:      "remote_connected",
 };
 

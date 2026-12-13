@@ -238,6 +238,16 @@ class LLMProvider(ABC):
             f"{type(self).__name__}.list_models is not implemented"
         )
 
+    @property
+    def model(self) -> str:
+        """The model id this provider talks to; "" for stand-ins."""
+        return getattr(self, "_model", "")
+
+    async def effort_in_force(self) -> str:
+        """The reasoning effort a narrator round sends; "" when none
+        (thinking off, or the model's own default). Default: none."""
+        return ""
+
     def thinking_caps(self, models: list[str]) -> dict[str, dict]:
         """Map model id -> its thinking controls (a `thinking_entry`).
 

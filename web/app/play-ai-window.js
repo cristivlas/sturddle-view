@@ -38,9 +38,9 @@ const GEO_KEY       = STORAGE_KEY.AI_GEO;
 const WIN_STATE_KEY = STORAGE_KEY.AI_WIN_STATE;
 const DOCKED_KEY    = STORAGE_KEY.AI_DOCKED;
 const FADE_KEY      = STORAGE_KEY.AI_FADE;
-// Last model name shown in the panel title. Pinned at analyze-start;
-// reload restores so the title reflects what last ran, not what is
-// currently selected in Settings.
+// Last model (and effort) shown in the panel title. Pinned at
+// analyze-start; reload restores so the title reflects what last ran, not
+// what is currently selected in Settings.
 const TITLE_MODEL_KEY = STORAGE_KEY.AI_TITLE_MODEL;
 
 export const AI_STATE = Object.freeze({
@@ -597,17 +597,19 @@ export function setOnReanalyzeAi(fn) {
   reanalyzeHandler = fn;
 }
 
-export function setAiTitle(modelName) {
-  const name = modelName || "";
-  const t = name ? `${ANALYSIS_WINDOW_TITLE} (${name})` : ANALYSIS_WINDOW_TITLE;
-  inst.setTitle(t);
-  saveRaw(TITLE_MODEL_KEY, name || null);
+const titleFor = (label) => (label ? `${ANALYSIS_WINDOW_TITLE} (${label})` : ANALYSIS_WINDOW_TITLE);
+
+// `effort`: the reasoning effort in force, "" where none applies.
+export function setAiTitle(modelName, effort = "") {
+  const label = modelName ? [modelName, effort && `${effort} effort`].filter(Boolean).join(" \u00b7 ") : "";
+  inst.setTitle(titleFor(label));
+  saveRaw(TITLE_MODEL_KEY, label || null);
 }
 
 // Restore the last-run title on module load so a page reload does not
 // reset the panel to the bare "Analysis" label.
 const saved = loadRaw(TITLE_MODEL_KEY);
-if (saved) inst.setTitle(`${ANALYSIS_WINDOW_TITLE} (${saved})`);
+if (saved) inst.setTitle(titleFor(saved));
 
 export function openAi() {
   if (inst.mounted) return;

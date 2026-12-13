@@ -345,3 +345,34 @@ def test_models_endpoint_includes_thinking_map(tmp_path):
                 for m in ("m1", "m2")
             },
         }
+
+
+# ---------- effort_in_force: what the turn's title names --------------
+
+@pytest.mark.parametrize("enabled, effort, disabled, shown", [
+    (True, "high", True, "high"),
+    (False, "high", True, ""),       # thinking off
+    (False, "low", False, "low"),    # can't turn thinking off: effort applies
+    (True, "max", True, ""),         # not a level this model takes
+    (True, "", True, ""),            # the model's default
+])
+@pytest.mark.asyncio
+async def test_effort_in_force_matches_what_a_round_sends(
+    install_fake_httpx, enabled, effort, disabled, shown,
+):
+    client = install_fake_httpx({"id": "claude-a", **_caps(
+        True, False, disabled=disabled, efforts=("low", "high"),
+    )})
+    p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=enabled,
+                          thinking_effort=effort)
+    assert await p.effort_in_force() == shown
+    await _drain(p)
+    assert (client.last_body.get("output_config") or {}).get("effort", "") == shown
+
+
+@pytest.mark.asyncio
+async def test_effort_in_force_off_without_effort_looks_nothing_up(install_fake_httpx):
+    client = install_fake_httpx({}, status=500)
+    p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=False)
+    assert await p.effort_in_force() == ""
+    assert client.get_calls == 0

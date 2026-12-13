@@ -41,6 +41,7 @@ from ..events import (
     EVT_AI_TOOL_CALL,
     EVT_AI_TOOL_CALL_COMPLETE,
     EVT_AI_TOOL_CALL_FAILED,
+    EVT_AI_TURN_INFO,
     EVT_AI_USAGE,
     Event,
     EventBus,
@@ -1502,6 +1503,13 @@ class AIAnalysisCoordinator:
                 recommended_uci: str | None = None
                 recommended_depth: int | None = None
                 try:
+                    # what runs, for every client's panel title (replayed
+                    # too); inside the try: the effort lookup may be cancelled
+                    if active.model:
+                        await self._emit(Event(
+                            kind=EVT_AI_TURN_INFO, game_id=game_id,
+                            payload={"model": active.model, "effort": await active.effort_in_force()},
+                        ))
                     result = await self._run_loop(messages, config)
                     recommended_uci = result.recommended_uci
                     recommended_depth = result.recommended_depth
