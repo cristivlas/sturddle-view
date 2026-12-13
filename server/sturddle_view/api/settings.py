@@ -13,8 +13,12 @@ from ..config import (
     AI_API_KEY_KEY,
     AI_BASE_URL_KEY,
     AI_ENABLED_KEY,
+    AI_MAX_IDEAS_KEY,
     AI_MAX_TOOL_ROUNDS_KEY,
     AI_MODEL_KEY,
+    AI_PLAY_OUT_DEPTH_KEY,
+    AI_PLAY_OUT_MARGIN_KEY,
+    AI_PLAY_OUT_MAX_MOVES_KEY,
     AI_PROVIDER_KEY,
     AI_THINKING_BUDGET_TOKENS_KEY,
     AI_THINKING_EFFORT_KEY,
@@ -95,6 +99,9 @@ _ENGINE_OPTION_MIN = 1
 _AI_ROUNDS_MIN = 1
 # Depth caps must be at least one ply.
 _AI_DEPTH_MIN = 1
+_AI_IDEAS_MIN = 1
+_AI_PLAY_OUT_MOVES_MIN = 1
+_AI_PLAY_OUT_MARGIN_MIN = 0
 # Analysis shows at least the best line.
 _ANALYSIS_MULTIPV_MIN = 1
 # Anthropic requires budget_tokens >= 1024; same floor used here for both
@@ -151,6 +158,10 @@ def _serialize(s) -> dict:
         AI_VERIFIER_MAX_ROUNDS_KEY: s.ai_verifier_max_rounds,
         AI_ANALYZE_MAX_DEPTH_KEY: s.ai_analyze_max_depth,
         AI_VERIFICATION_DEPTH_KEY: s.ai_verification_depth,
+        AI_MAX_IDEAS_KEY: s.ai_max_ideas,
+        AI_PLAY_OUT_MAX_MOVES_KEY: s.ai_play_out_max_moves,
+        AI_PLAY_OUT_MARGIN_KEY: s.ai_play_out_margin,
+        AI_PLAY_OUT_DEPTH_KEY: s.ai_play_out_depth,
         ANALYSIS_ENGINE_KEY: s.analysis_engine_id,
         ANALYSIS_MULTIPV_KEY: s.analysis_multipv,
         _HOST_KEY: {_LOGICAL_CORES_KEY: logical, _PHYSICAL_CORES_KEY: physical},
@@ -409,6 +420,10 @@ _APPLIERS = {
     AI_VERIFIER_MAX_ROUNDS_KEY: _int_field(AI_VERIFIER_MAX_ROUNDS_KEY, min_value=_AI_ROUNDS_MIN),
     AI_ANALYZE_MAX_DEPTH_KEY: _int_field(AI_ANALYZE_MAX_DEPTH_KEY, min_value=_AI_DEPTH_MIN),
     AI_VERIFICATION_DEPTH_KEY: _int_field(AI_VERIFICATION_DEPTH_KEY, min_value=_AI_DEPTH_MIN),
+    AI_MAX_IDEAS_KEY: _int_field(AI_MAX_IDEAS_KEY, min_value=_AI_IDEAS_MIN),
+    AI_PLAY_OUT_MAX_MOVES_KEY: _int_field(AI_PLAY_OUT_MAX_MOVES_KEY, min_value=_AI_PLAY_OUT_MOVES_MIN),
+    AI_PLAY_OUT_MARGIN_KEY: _int_field(AI_PLAY_OUT_MARGIN_KEY, min_value=_AI_PLAY_OUT_MARGIN_MIN),
+    AI_PLAY_OUT_DEPTH_KEY: _int_field(AI_PLAY_OUT_DEPTH_KEY, min_value=_AI_DEPTH_MIN),
     ANALYSIS_ENGINE_KEY: _apply_analysis_engine,
     ANALYSIS_MULTIPV_KEY: _int_field(ANALYSIS_MULTIPV_KEY, min_value=_ANALYSIS_MULTIPV_MIN),
     AI_API_KEY_KEY: _apply_ai_api_key,

@@ -410,3 +410,16 @@ def test_provider_output_replays_round_in_order_minus_unkept_calls():
         PROVIDER_OUTPUT_KEY: json.dumps(output),
     }
     assert messages_anthropic_to_responses([assistant]) == output[:3]
+
+
+@pytest.mark.parametrize("enabled, effort, shown", [
+    (True, "high", "high"), (False, "high", ""), (True, "", ""),
+])
+@pytest.mark.asyncio
+async def test_effort_in_force_matches_what_a_round_sends(monkeypatch, enabled, effort, shown):
+    cls = _install_stream(monkeypatch)
+    p = OpenAIProvider(api_key="k", model="m", thinking_enabled=enabled, thinking_effort=effort)
+    assert p.model == "m"
+    assert await p.effort_in_force() == shown
+    await _drain(p)
+    assert (cls.last_body.get("reasoning") or {}).get("effort", "") == shown

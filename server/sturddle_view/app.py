@@ -91,6 +91,7 @@ from .play.engine_analysis import (
 from .play.engine_supervisor import EngineSupervisor
 from .play.game_store import GameStore
 from .play.human_vs_engine import HumanVsEngine, live_hve
+from .play.play_out_caps import play_out_caps, render_caps
 from .play.playbook_catalog import default_catalog
 from .play.tools_engine import (
     MATERIAL_TOOL_SPEC,
@@ -688,7 +689,10 @@ def _setup_ai(app: FastAPI) -> None:
     ai_search_cache = SearchCache()
     # The narrator's play_out lines and first moves this turn: recommend_move
     # takes only a played-out move. The coordinator clears it at turn start.
-    ai_play_out_record = PlayOutRecord()
+    ai_play_out_record = PlayOutRecord(settings_provider=_ai_settings_provider)
+
+    def _ai_render_caps(text: str) -> str:
+        return render_caps(text, play_out_caps(app.state.settings))
 
     # Viewed game: a move played that the PGN shows as a blunder is left out
     # of every search this turn, and the commentator is told so.
@@ -705,7 +709,7 @@ def _setup_ai(app: FastAPI) -> None:
     # plays its ideas out, delegates and recommends, but never gets a free
     # search (no analyze, no engine line for its own side); the verifier
     # sub-run owns the free-search tools and test_aim.
-    ai_verifier_registry = ToolRegistry()
+    ai_verifier_registry = ToolRegistry(render=_ai_render_caps)
     ai_verifier_registry.register(
         analyze_tool_spec(_ai_settings_provider, _ai_multipv_max),
         make_analyze_tool(
@@ -761,7 +765,7 @@ def _setup_ai(app: FastAPI) -> None:
 
     # Narrator registry: recommend_move now; delegate registered below,
     # once the coordinator exists (it owns the verifier sub-run).
-    ai_registry = ToolRegistry()
+    ai_registry = ToolRegistry(render=_ai_render_caps)
     ai_registry.register(
         RECOMMEND_MOVE_TOOL_SPEC,
         make_recommend_move_tool(

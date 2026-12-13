@@ -41,6 +41,8 @@ EVT_AI_RECOMMENDATION = "ai_recommendation"
 EVT_AI_POSITION_NOTE = "ai_position_note"
 EVT_AI_OPENING_LINKS = "ai_opening_links"
 EVT_AI_USAGE = "ai_usage"
+# The turn's model and the reasoning effort it sends (payload: model, effort).
+EVT_AI_TURN_INFO = "ai_turn_info"
 EVT_SYSTEM = "system"
 # A non-loopback client completed the /auth handshake (phone scanned the QR).
 EVT_REMOTE_CONNECTED = "remote_connected"
@@ -64,6 +66,7 @@ EventKind = Literal[
     "ai_position_note",
     "ai_opening_links",
     "ai_usage",
+    "ai_turn_info",
     "system",
     "remote_connected",
 ]

@@ -7,6 +7,7 @@
 // Common book). Hash / Threads / SyzygyPath live in the global Settings
 // "Common" tab -- applied uniformly to all engines at launch time.
 
+import { enforceOneOpen, sectionDisclosure } from "./accordion.js";
 import { basename } from "./wb-utils.js";
 
 const TOURNAMENT_TYPES = [
@@ -39,43 +40,6 @@ const RESTART_TITLE =
 // wa-details close the others when one opens (native, no JS).
 const DISCLOSURE_GROUP = "ttf-section";
 
-// Accordion with exactly one panel open at all times: the first starts open.
-// Opening another closes the prior via the shared `name`. Collapsing the open
-// panel (clicking its own header) instead advances to the next panel (wrap-
-// around), so the set is never all-collapsed.
-function enforceOneOpen(items) {
-  if (!items.length) return;
-  items[0].open = true;
-  // A panel opening in the same tick means the incoming hide is an accordion
-  // swap (another panel took over) -- leave it. A hide with no such show is a
-  // user self-collapse: roll to the next panel so the set is never all-closed.
-  let swapping = false;
-  for (const d of items) {
-    d.addEventListener("wa-show", (ev) => {
-      if (ev.target !== d) return;
-      swapping = true;
-      requestAnimationFrame(() => { swapping = false; });
-    });
-    d.addEventListener("wa-hide", (ev) => {
-      if (ev.target !== d || swapping) return;
-      const next = items[(items.indexOf(d) + 1) % items.length];
-      requestAnimationFrame(() => { next.open = true; });
-    });
-  }
-}
-
-// Wrap a section in a collapsed disclosure with the chevron beside the label
-// (icon-placement="start"), so the header reads left-to-right: > Summary.
-// All share DISCLOSURE_GROUP so only one is open at a time.
-function collapsedDisclosure(summary, body, className) {
-  const d = document.createElement("wa-details");
-  d.summary = summary;
-  d.iconPlacement = "start";
-  d.name = DISCLOSURE_GROUP;
-  d.className = className;
-  d.appendChild(body);
-  return d;
-}
 
 
 // Opening-book tri-state. Each layer (Common -> tournament settings -> a
@@ -482,12 +446,12 @@ export function mountTournamentTemplateForm({
 
   // Collapsible sections live in a fixed-height area (so expanding never grows
   // the dialog) and behave as an accordion with EXACTLY one open at all times.
-  const adjDetails = collapsedDisclosure(ADJUDICATION_SUMMARY, adjSection, "ttf-details");
+  const adjDetails = sectionDisclosure(DISCLOSURE_GROUP, ADJUDICATION_SUMMARY, adjSection);
   const { section: bookSection, getBook, validateBook, pliesInput } =
     buildOpeningBookSection(initialValues, pathRow, { inherited: inheritedBook, rawEmit: rawBookEmit });
   if (pliesInput) inputs["book_plies"] = pliesInput;
   const bookDetails = bookSection
-    ? collapsedDisclosure(OPENING_BOOK_SUMMARY, bookSection, "ttf-details") : null;
+    ? sectionDisclosure(DISCLOSURE_GROUP, OPENING_BOOK_SUMMARY, bookSection) : null;
 
   const sections = document.createElement("div");
   sections.className = "ttf-sections";

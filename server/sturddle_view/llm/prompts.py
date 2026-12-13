@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Iterable, Literal, get_args
 from ..chess.board import PLIES_PER_MOVE
 from ..chess.results import SIDE_BLACK, SIDE_WHITE
 from ..env_utils import env_bool
-from ..play.play_out_caps import MAX_IDEAS
+from ..play.play_out_caps import MAX_IDEAS_SLOT
 from .tools import ToolSpec
 
 if TYPE_CHECKING:
@@ -149,7 +149,7 @@ _BOOK_REPLY_EXEMPTION = (
 # The search the prose narrates: ideas played out against the engine, the
 # best-scoring survivor recommended.
 _IDEAS_WORKFLOW = (
-    f"Before any prose, pick up to {MAX_IDEAS} concrete ideas, each a first move "
+    f"Before any prose, pick up to {MAX_IDEAS_SLOT} concrete ideas, each a first move "
     "plus its aim -- a move the idea works toward within its next few moves "
     "(e.g. 5.Bb5, aim d4); a forced reply needs only one. Take this "
     "structure's themes from the message's `Plan:` line, or call `plan` "

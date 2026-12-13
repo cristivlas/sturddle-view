@@ -564,6 +564,11 @@ function dispatchAiEvent(aiCtx, evt) {
       setAiUsage(evt.payload || null);
       return true;
     }
+    case KIND.AI_TURN_INFO: {
+      const p = evt.payload || {};
+      if (p.model) setAiTitle(p.model, p.effort || "");
+      return true;
+    }
     case KIND.AI_RECOMMENDATION: {
       // GameView owns the arrow (its own applyEvent draws it live); route
       // through it so replay redraws identically. Stash the event + the
@@ -645,9 +650,9 @@ function shouldAdoptAiSession(state, evt) {
 function adoptRemoteAiSession(state, ai, aiCtx, evt) {
   ai.rehydrating = true;
   ai.liveBuffer.push(evt);
-  // Our cached model name predates the remote start; re-read so the title
-  // names the model actually running.
-  refreshSettings(state).then(() => setAiTitle(state.aiTitleModel));
+  // Settings changed elsewhere fire no event here: re-sync for this
+  // device's next Analyze. The replay's ai_turn_info titles the panel.
+  refreshSettings(state);
   rehydrateAiPanel(ai, aiCtx, { adopt: true });
 }
 
@@ -1906,8 +1911,9 @@ async function startAnalysisFromUiImpl(state) {
   // the await leaves a half-built UI (orphan toast/spinner) on that race.
   showAnalysisToastImpl(state);
   if (state.aiEnabled) {
-    // Pin the title to the model actually about to run. Mid-session
-    // provider/model edits do not retitle until the next Analyze click.
+    // Pin the title to the model about to run (the turn's ai_turn_info
+    // then names it with its effort). Mid-session provider/model edits do
+    // not retitle until the next Analyze click.
     setAiTitle(state.aiTitleModel);
     openAi();
     resetAi();

@@ -167,7 +167,15 @@ async def start_ai_analysis(request: Request) -> dict:
 
 
 class _SilentProvider(LLMProvider):
-    """A model that never answers: its turn stays in round 0, nothing emitted."""
+    """A model that never answers: its turn stays in round 0, nothing
+    emitted -- unless named (`model`), then only the turn's ai_turn_info."""
+
+    def __init__(self, model: str = "", effort: str = "") -> None:
+        self._model = model
+        self._effort = effort
+
+    async def effort_in_force(self) -> str:
+        return self._effort
 
     async def stream(
         self, system, messages, tools=None, *, transcript=None,
@@ -182,13 +190,16 @@ async def start_silent_ai_turn(payload: dict, request: Request) -> dict:
     """Start an AI turn whose model never answers: the turn runs with no
     event emitted yet, the window a page reload must still show as busy.
 
-    Body: ``{"game_id": str|None}``."""
+    Body: ``{"game_id": str|None, "model"?: str, "effort"?: str}``."""
     coord = ai_coordinator(request.app.state)
     if coord is None:
         raise bad_request("no ai coordinator")
     # Strong ref, as the real kick pins it: asyncio may reap a bare task.
     request.app.state.ai_task = asyncio.create_task(
-        coord.run(game_id=payload.get(_GAME_ID_KEY), provider=_SilentProvider()),
+        coord.run(
+            game_id=payload.get(_GAME_ID_KEY),
+            provider=_SilentProvider(payload.get("model", ""), payload.get("effort", "")),
+        ),
     )
     return {_OK_KEY: True}
 

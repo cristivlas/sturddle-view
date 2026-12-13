@@ -44,6 +44,14 @@ _DEFAULT_AI_MAX_RECOMMEND_FAILURES = 2
 _DEFAULT_AI_ANALYZE_MAX_DEPTH = 32
 _DEFAULT_AI_VERIFICATION_DEPTH = 15
 
+# play_out caps (no-env defaults), shared with play_out_caps: ideas per
+# turn, the model's own moves per idea, the eval drop (cp) that fails a
+# step, and each step's search depth.
+_DEFAULT_AI_MAX_IDEAS = 3
+_DEFAULT_AI_PLAY_OUT_MAX_MOVES = 2
+_DEFAULT_AI_PLAY_OUT_MARGIN = 50
+_DEFAULT_AI_PLAY_OUT_DEPTH = 14
+
 # Default time control for new games (and the idle clock placeholder before
 # any game starts). The Settings field defaults and HumanVsEngine share these
 # literals; both bind to SV_TC_INITIAL_SECONDS / SV_TC_INCREMENT_SECONDS.
@@ -207,6 +215,10 @@ AI_MAX_TOOL_ROUNDS_KEY = "ai_max_tool_rounds"
 AI_VERIFIER_MAX_ROUNDS_KEY = "ai_verifier_max_rounds"
 AI_ANALYZE_MAX_DEPTH_KEY = "ai_analyze_max_depth"
 AI_VERIFICATION_DEPTH_KEY = "ai_verification_depth"
+AI_MAX_IDEAS_KEY = "ai_max_ideas"
+AI_PLAY_OUT_MAX_MOVES_KEY = "ai_play_out_max_moves"
+AI_PLAY_OUT_MARGIN_KEY = "ai_play_out_margin"
+AI_PLAY_OUT_DEPTH_KEY = "ai_play_out_depth"
 ANALYSIS_ENGINE_KEY = "analysis_engine_id"
 ANALYSIS_MULTIPV_KEY = "analysis_multipv"
 
@@ -252,6 +264,10 @@ PERSISTED_FIELDS = (
     AI_VERIFIER_MAX_ROUNDS_KEY,
     AI_ANALYZE_MAX_DEPTH_KEY,
     AI_VERIFICATION_DEPTH_KEY,
+    AI_MAX_IDEAS_KEY,
+    AI_PLAY_OUT_MAX_MOVES_KEY,
+    AI_PLAY_OUT_MARGIN_KEY,
+    AI_PLAY_OUT_DEPTH_KEY,
     ANALYSIS_ENGINE_KEY,
     ANALYSIS_MULTIPV_KEY,
     # ai_api_key intentionally NOT persisted: it lives in the OS keyring
@@ -400,6 +416,12 @@ class Settings(BaseSettings):
     # bind to SV_AI_ANALYZE_MAX_DEPTH / SV_AI_VERIFICATION_DEPTH via SV_.
     ai_analyze_max_depth: int = _DEFAULT_AI_ANALYZE_MAX_DEPTH
     ai_verification_depth: int = _DEFAULT_AI_VERIFICATION_DEPTH
+    # play_out caps; bind to SV_AI_MAX_IDEAS / SV_AI_PLAY_OUT_MAX_MOVES /
+    # SV_AI_PLAY_OUT_MARGIN / SV_AI_PLAY_OUT_DEPTH via SV_.
+    ai_max_ideas: int = _DEFAULT_AI_MAX_IDEAS
+    ai_play_out_max_moves: int = _DEFAULT_AI_PLAY_OUT_MAX_MOVES
+    ai_play_out_margin: int = _DEFAULT_AI_PLAY_OUT_MARGIN
+    ai_play_out_depth: int = _DEFAULT_AI_PLAY_OUT_DEPTH
     # Engine pinned for analysis (both engine-only and AI-driven tool calls).
     # Empty string means "use the active HvE engine".
     analysis_engine_id: str = ""

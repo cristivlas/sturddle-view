@@ -235,6 +235,17 @@ class GeminiProvider(LLMProvider):
                 self._no_thinking.add(model_id)
         return sorted(set(ids))
 
+    def _effort(self, thinks: bool) -> str:
+        """The effort a call that `thinks` sends; "" for the model's default."""
+        if not thinks or _version(self._model) is None:
+            return ""
+        if not self._thinking_effort and _turns_off(self._model):
+            return _ON_EFFORT
+        return self._thinking_effort
+
+    async def effort_in_force(self) -> str:
+        return self._effort(self._thinking_enabled or _always_thinks(self._model))
+
     def thinking_caps(self, models: list[str]) -> dict[str, dict]:
         return {
             m: thinking_entry(THINKING_NONE) if m in self._no_thinking
@@ -281,10 +292,7 @@ class GeminiProvider(LLMProvider):
         # effort, without the thoughts.
         always = _always_thinks(self._model)
         shows = thinking is not False and not forced and (self._thinking_enabled or always)
-        effort = self._thinking_effort
-        if shows and not effort and _turns_off(self._model):
-            effort = _ON_EFFORT
-        config = _effort_config(self._model, effort) if shows or always else {}
+        config = _effort_config(self._model, self._effort(shows or always))
         if shows:
             config["include_thoughts"] = True
         if config:

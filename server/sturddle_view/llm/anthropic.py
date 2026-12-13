@@ -272,6 +272,23 @@ class AnthropicProvider(LLMProvider):
         _thinking_caps_cache[self._model] = caps
         return caps
 
+    def _thinks(self, caps: _ThinkingCaps, thinking: bool | None) -> bool:
+        """Whether the model thinks this call: a model that can't turn
+        thinking off does whatever the setting (verifier included)."""
+        return caps.can_disable is False or (thinking is not False and self._thinking_enabled)
+
+    def _effort(self, caps: _ThinkingCaps, thinking: bool | None) -> str:
+        """The effort a call sends; "" for none."""
+        wanted = self._thinks(caps, thinking) and self._thinking_effort in caps.efforts
+        return self._thinking_effort if wanted else ""
+
+    async def effort_in_force(self) -> str:
+        # off with no effort saved has nothing to send (and nothing to look
+        # up); no key: the round fails before sending anything
+        if not self._api_key or not (self._thinking_enabled or self._thinking_effort):
+            return ""
+        return self._effort(await self._resolve_thinking_caps(), None)
+
     def _thinking_param(self, mode: str) -> dict | None:
         if mode == THINKING_ADAPTIVE:
             # newer models default display to "omitted": empty thinking text
@@ -356,8 +373,7 @@ class AnthropicProvider(LLMProvider):
             caps = await self._resolve_thinking_caps()
             # A model that can't turn thinking off thinks whatever the
             # setting, so its effort applies either way, verifier included.
-            always_on = caps.can_disable is False
-            wanted = always_on or (thinking is not False and self._thinking_enabled)
+            wanted = self._thinks(caps, thinking)
             param = self._thinking_param(caps.mode) if wanted and thinking is not False else None
             if param is not None:
                 body["thinking"] = param
@@ -365,8 +381,9 @@ class AnthropicProvider(LLMProvider):
                 # cap so visible output isn't squeezed by reasoning.
                 if _BUDGET_TOKENS_KEY in param:
                     body["max_tokens"] = _MAX_TOKENS + self._thinking_budget_tokens
-            if wanted and self._thinking_effort in caps.efforts:
-                body["output_config"] = {"effort": self._thinking_effort}
+            effort = self._effort(caps, thinking)
+            if effort:
+                body["output_config"] = {"effort": effort}
 
         log.info(
             "%s stream: model=%s thinking=%s",

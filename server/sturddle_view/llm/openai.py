@@ -201,6 +201,9 @@ class OpenAIProvider(LLMProvider):
         ids = (m.get("id") for m in body.get("data") or [] if isinstance(m, dict))
         return sorted({i for i in ids if isinstance(i, str) and _is_chat_model(i)})
 
+    async def effort_in_force(self) -> str:
+        return self._thinking_effort if self._thinking_enabled else ""
+
     def thinking_caps(self, models: list[str]) -> dict[str, dict]:
         # No capability metadata: every model gets the toggle, and one that
         # can't reason refuses the request (ThinkingUnsupported).

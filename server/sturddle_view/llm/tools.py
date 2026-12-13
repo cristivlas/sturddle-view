@@ -17,7 +17,7 @@ flip later is config, not refactor (spec sec. Triggers Forward-looking).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable
 
 from ..error_detail import ERROR_KEY
@@ -110,10 +110,22 @@ ToolCallable = Callable[..., Awaitable[dict[str, Any]]]
 
 
 class ToolRegistry:
-    def __init__(self) -> None:
+    def __init__(self, render: Callable[[str], str] | None = None) -> None:
         # Insertion-ordered dict so schemas() output is stable across
         # calls -- the tool block the model sees doesn't reshuffle.
         self._tools: dict[str, tuple[ToolSpec, ToolCallable]] = {}
+        # fills the live values into the texts the model reads (see
+        # play_out_caps.render_caps); applied on every read
+        self._render = render
+
+    def render(self, text: str) -> str:
+        return self._render(text) if self._render else text
+
+    def _rendered(self, spec: ToolSpec) -> ToolSpec:
+        if not self._render:
+            return spec
+        card = self._render(spec.card) if spec.card else spec.card
+        return replace(spec, description=self._render(spec.description), card=card)
 
     def register(self, spec: ToolSpec, fn: ToolCallable) -> None:
         if spec.name in self._tools:
@@ -128,7 +140,7 @@ class ToolRegistry:
 
     def spec(self, name: str) -> ToolSpec:
         try:
-            return self._tools[name][0]
+            return self._rendered(self._tools[name][0])
         except KeyError as e:
             raise UnknownToolError(name) from e
 
@@ -136,7 +148,7 @@ class ToolRegistry:
         return [
             {
                 TOOL_NAME_KEY: spec.name,
-                _DESCRIPTION_KEY: spec.description,
+                _DESCRIPTION_KEY: self.render(spec.description),
                 "input_schema": spec.wire_schema(),
             }
             for spec, _ in self._tools.values()
@@ -146,4 +158,4 @@ class ToolRegistry:
         return list(self._tools.keys())
 
     def specs(self) -> list[ToolSpec]:
-        return [spec for spec, _ in self._tools.values()]
+        return [self._rendered(spec) for spec, _ in self._tools.values()]

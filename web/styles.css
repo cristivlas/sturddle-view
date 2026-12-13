@@ -3246,8 +3246,7 @@ wa-dialog .settings-tabs wa-tab-panel[name="tournament"] > * + * {
 .settings-row { max-width: 360px; }
 .ai-model-row,
 .ai-thinking-row,
-.ai-rounds-row,
-.ai-depth-row {
+.ai-caps-row {
   display: flex;
   align-items: flex-end;
   gap: 16px;
@@ -3260,17 +3259,22 @@ wa-dialog .settings-tabs wa-tab-panel[name="tournament"] > * + * {
 .ai-thinking-budget::part(base) { max-width: 8em; }
 .ai-thinking-budget::part(input) { width: 8em; min-width: 0; }
 .ai-thinking-row .ai-thinking-effort { flex: 0 0 9em; width: 9em; }
-.ai-max-tool-rounds, .ai-verifier-max-rounds,
-.ai-analyze-max-depth, .ai-verification-depth { flex: 1; min-width: 0; }
-.ai-max-tool-rounds::part(input),
-.ai-verifier-max-rounds::part(input),
-.ai-analyze-max-depth::part(input),
-.ai-verification-depth::part(input) { min-width: 0; }
+.ai-cap-input { flex: 1; min-width: 0; }
+.ai-cap-input::part(input) { min-width: 0; }
+/* Caps accordion: a FIXED reserve -- one open section (two input rows) plus
+   both headers -- so switching sections never moves anything (the sections
+   differ by sub-pixels). overflow:hidden contains the swap animation; the
+   padding + negative margin give focus rings room inside the clip box. */
+.ai-caps {
+  display: flex; flex-direction: column; gap: 12px;
+  height: 11.75rem; box-sizing: border-box;
+  overflow: hidden; padding: 4px; margin-inline: -4px;
+}
+.ai-caps-body { display: flex; flex-direction: column; gap: 10px; }
 .ai-model-row wa-input::part(form-control-label),
 .ai-thinking-row wa-select::part(form-control-label),
 .ai-thinking-row wa-input::part(form-control-label),
-.ai-rounds-row wa-input::part(form-control-label),
-.ai-depth-row wa-input::part(form-control-label) {
+.ai-caps-row wa-input::part(form-control-label) {
   color: var(--muted);
   font-size: 0.75rem;
   font-family: var(--wa-font-family-body);
@@ -4815,16 +4819,17 @@ wa-dialog.tournament-form-dialog::part(footer) {
   }
 }
 
-/* Section disclosures (Adjudication, Opening book): strip wa-details chrome so
-   the header reads as a section label, not a boxed card. The chevron sits
-   left of the label via icon-placement="start", with a tighter gap. */
-.tournament-template-form .ttf-details::part(base) {
+/* Section disclosures (accordion.js; e.g. Adjudication, Opening book): strip
+   wa-details chrome so the header reads as a section label, not a boxed
+   card. The chevron sits left of the label via icon-placement="start", with
+   a tighter gap. */
+.section-details::part(base) {
   border: none; background: none;
 }
-.tournament-template-form .ttf-details::part(header) {
+.section-details::part(header) {
   padding: 0; font-size: 0.75rem; color: var(--muted); gap: 6px;
 }
-.tournament-template-form .ttf-details::part(content) {
+.section-details::part(content) {
   padding: 10px 0 0;
 }
 

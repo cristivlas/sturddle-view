@@ -57,7 +57,15 @@ from .engine_analysis import (
 from .engine_info_pump import is_interesting_info, publish_engine_info, pump_engine_info
 from . import difficulty
 from .engine_supervisor import EngineSupervisor
-from .play_out_caps import MAX_IDEAS, PLAY_OUT_MAX_MOVES
+from .play_out_caps import (
+    MARGIN_SLOT,
+    MAX_IDEAS_SLOT,
+    MAX_MOVES_SLOT,
+    PlayOutCaps,
+    play_out_caps,
+)
+# the caps' fallbacks, for callers that knew them here
+from .play_out_caps import MAX_IDEAS, PLAY_OUT_DEPTH, PLAY_OUT_MARGIN_CP, PLAY_OUT_MAX_MOVES  # noqa: F401
 from .playbook import Situation
 from .playbook_tags import AHEAD_MARGINS
 from .tactics import all_forks, all_pins, piece_label
@@ -87,13 +95,6 @@ VERIFICATION_DEPTH = env_int("SV_AI_VERIFICATION_DEPTH", _DEFAULT_AI_VERIFICATIO
 _DEFAULT_RECOMMEND_MARGIN_CP = 20
 RECOMMEND_MARGIN_CP = env_int("SV_AI_RECOMMEND_MARGIN", _DEFAULT_RECOMMEND_MARGIN_CP)
 
-# play_out: a step fails when the mover's eval drops by more than this
-# many cp across its move; test_aim: an aim fails when its best attempt
-# trails the line by more. Wider than the dominance margin: 20cp sits
-# inside depth-to-depth eval noise and would fail sound steps.
-_DEFAULT_PLAY_OUT_MARGIN_CP = 50
-PLAY_OUT_MARGIN_CP = env_int("SV_AI_PLAY_OUT_MARGIN", _DEFAULT_PLAY_OUT_MARGIN_CP)
-
 # test_aim: moves of the tested side read off the free line for the aim.
 _DEFAULT_AIM_HORIZON = 3
 AIM_HORIZON = env_int("SV_AI_AIM_HORIZON", _DEFAULT_AIM_HORIZON, min_value=1)
@@ -103,11 +104,6 @@ _DEFAULT_VERIFIER_MAX_REPLIES = 2
 VERIFIER_MAX_REPLIES = env_int(
     "SV_AI_VERIFIER_MAX_REPLIES", _DEFAULT_VERIFIER_MAX_REPLIES, min_value=1,
 )
-
-# play_out / test_aim search depth: many searches per turn, so shallower
-# than the final recommend_move check, which stays the referee.
-_DEFAULT_PLAY_OUT_DEPTH = 14
-PLAY_OUT_DEPTH = env_int("SV_AI_PLAY_OUT_DEPTH", _DEFAULT_PLAY_OUT_DEPTH, min_value=1)
 
 # Extra plies for a search after a quiet move (no capture, check or
 # promotion): what punishes it is a quiet threat the search finds late,
@@ -239,6 +235,16 @@ def _settings_int(
     settings = _settings(settings_provider)
     value = getattr(settings, attr, None) if settings is not None else None
     return int(value) if isinstance(value, int) else fallback
+
+
+def _caps(settings_provider: SettingsProvider | None) -> PlayOutCaps:
+    """play_out caps in force (see play_out_caps): a step fails when the
+    mover's eval drops by more than margin_cp across its move, and test_aim
+    fails an aim whose best attempt trails the line by more -- wider than
+    the dominance margin, since 20cp sits inside depth-to-depth eval noise.
+    depth: play_out / test_aim searches, shallower than the final
+    recommend_move check, which stays the referee."""
+    return play_out_caps(_settings(settings_provider))
 
 
 def _max_depth(settings_provider: SettingsProvider | None) -> int:
@@ -1920,24 +1926,24 @@ class PlayOutRecord:
     takes only a played-out move; the coordinator clears the record at turn
     start (the live position is stable within a turn, not across)."""
 
-    def __init__(self) -> None:
+    def __init__(self, settings_provider: SettingsProvider | None = None) -> None:
+        self._settings_provider = settings_provider
+        self.clear()
+
+    def clear(self) -> None:
         self._lines: dict[str, _IdeaLine] = {}
         # First move -> the best eval after it (mover cp; None = scoreless).
         self._first_moves: dict[chess.Move, int | None] = {}
         self._ideas: set[str] = set()
-        self._idea_cap = MAX_IDEAS
-
-    def clear(self) -> None:
-        self._lines = {}
-        self._first_moves = {}
-        self._ideas = set()
-        self._idea_cap = MAX_IDEAS
+        # the turn's cap, read at turn start
+        self._max_ideas = _caps(self._settings_provider).max_ideas
+        self._idea_cap = self._max_ideas
 
     @property
     def grant_spent(self) -> bool:
-        """True once an idea past MAX_IDEAS (only a grant admits one) was
+        """True once an idea past the cap (only a grant admits one) was
         played out."""
-        return len(self._ideas) > MAX_IDEAS
+        return len(self._ideas) > self._max_ideas
 
     def has_room(self, idea: str) -> bool:
         """False when `idea` is new and the cap is reached."""
@@ -2116,7 +2122,7 @@ def make_recommend_move_tool(
             parsed = _best_move(info)
             san = board.san(parsed)
             pv = info.get(_PV_KEY) or [parsed]
-            swap_line = _numbered_san(board, pv[:PLIES_PER_MOVE * PLAY_OUT_MAX_MOVES])
+            swap_line = _numbered_san(board, pv[:PLIES_PER_MOVE * _caps(settings_provider).max_moves])
             if play_out_record is not None:
                 play_out_record.note_first_move(parsed, _mover_cp(info.get(_SCORE_KEY), board.turn))
             return info, info
@@ -2254,9 +2260,9 @@ PLAY_OUT_TOOL_SPEC = ToolSpec(
         "best reply. Returns the reply, the idea's line in SAN, its FEN, "
         "the eval before and after your move (white-POV), and drop_cp: how "
         "much your move cost you, from your side (negative: it gained). A "
-        f"move that drops your eval by more than {PLAY_OUT_MARGIN_CP}cp "
-        f"fails (failed=true) and is not kept. At most {MAX_IDEAS} ideas "
-        f"per turn, {PLAY_OUT_MAX_MOVES} of your moves each; a rejected "
+        f"move that drops your eval by more than {MARGIN_SLOT}cp "
+        f"fails (failed=true) and is not kept. At most {MAX_IDEAS_SLOT} ideas "
+        f"per turn, {MAX_MOVES_SLOT} of your moves each; a rejected "
         "recommendation opens room for one more idea."
     ),
     input_schema=object_schema(
@@ -2281,7 +2287,7 @@ _IDEA_LIMIT_DETAIL = (
 )
 _IDEA_DONE_ERROR = "idea_done"
 _IDEA_DONE_DETAIL = (
-    f"this idea has its {PLAY_OUT_MAX_MOVES} moves; play another idea or "
+    "this idea has its {moves} moves; play another idea or "
     "recommend a move"
 )
 _LINE_OVER_ERROR = "line_over"
@@ -2359,10 +2365,10 @@ def make_play_out_tool(
     reply -- two searches per step, one per ply, the post-reply search
     running as the next step's eval before (and only if that step comes).
     The engine's best for the model's own side is never returned. A step
-    whose drop (mover POV) exceeds PLAY_OUT_MARGIN_CP is not kept. Every
+    whose drop (mover POV) exceeds the margin cap is not kept. Every
     first move tried lands in `record` with its eval after. A kept step of
     an idea that opens with a listed sacrifice (`situation_provider`), whose
-    line stays within PLAY_OUT_MARGIN_CP of the live eval, carries
+    line stays within the margin cap of the live eval, carries
     SACRIFICE_HOLDS_NOTE. A move refuted in the cache fails on its
     refutation. `search_cache`: see make_analyze_tool."""
     cache = search_cache or SearchCache()
@@ -2382,9 +2388,10 @@ def make_play_out_tool(
         line = record.line(idea, board)
         if line.board.is_game_over():
             return tool_error(_LINE_OVER_ERROR, _LINE_OVER_DETAIL)
+        caps = _caps(settings_provider)
         # Kept moves alternate the model's and the reply: own moves round up.
-        if (len(line.moves) + 1) // PLIES_PER_MOVE >= PLAY_OUT_MAX_MOVES:
-            return tool_error(_IDEA_DONE_ERROR, _IDEA_DONE_DETAIL)
+        if (len(line.moves) + 1) // PLIES_PER_MOVE >= caps.max_moves:
+            return tool_error(_IDEA_DONE_ERROR, _IDEA_DONE_DETAIL.format(moves=caps.max_moves))
         move, kind, detail = parse_move_reporting(line.board, raw)
         if move is None:
             return {**tool_error(kind, detail), FEN_KEY: line.board.fen()}
@@ -2394,7 +2401,7 @@ def make_play_out_tool(
 
         refuted = cache.refuted(line.board, move)
         max_depth = _max_depth(settings_provider)
-        base_depth = min(PLAY_OUT_DEPTH, max_depth)
+        base_depth = min(caps.depth, max_depth)
         limit = chess.engine.Limit(depth=_quiet_depth(line.board, move, base_depth, max_depth))
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
         await _publish_search_start(bus, game_id)
@@ -2450,7 +2457,7 @@ def make_play_out_tool(
         drop = before_cp - after_cp if before_cp is not None and after_cp is not None else None
         if drop is not None:
             out[_DROP_KEY] = drop
-        if drop is not None and drop > PLAY_OUT_MARGIN_CP:
+        if drop is not None and drop > caps.margin_cp:
             out[_FAILED_KEY] = True
             out[REASON_KEY] = _STEP_FAILED_REASON.format(san=out[MOVE_KEY])
             out[FEN_KEY] = line.board.fen()
@@ -2472,7 +2479,7 @@ def make_play_out_tool(
             except _SearchError:
                 return out
             root_cp = _mover_cp(root_info.get(_SCORE_KEY), mover)
-            if root_cp is not None and root_cp - after_cp <= PLAY_OUT_MARGIN_CP:
+            if root_cp is not None and root_cp - after_cp <= caps.margin_cp:
                 out[_NOTE_KEY] = SACRIFICE_HOLDS_NOTE
         return out
 
@@ -2510,7 +2517,7 @@ def normalize_aim(raw: str) -> str | None:
 
 _TEST_AIM_CARD = (
     "One reply per call; a reply that scores more than "
-    f"{PLAY_OUT_MARGIN_CP}cp below the opponent's best comes back unsound "
+    f"{MARGIN_SLOT}cp below the opponent's best comes back unsound "
     "and tests nothing. refuted=true: after this reply the aim "
     "never becomes playable along the line, or forcing it falls short of "
     "the line -- one refutation settles the verdict. untested=true: the "
@@ -2633,17 +2640,17 @@ def make_test_aim_tool(
 ) -> AnalyzeTool:
     """Build the verifier's `test_aim` async tool for the in-flight
     delegate's AimTest (`aim_provider`). Plays the move under test and the
-    reply; the reply is sound when within PLAY_OUT_MARGIN_CP of the
+    reply; the reply is sound when within the margin cap of the
     opponent's best (one search, cached across replies, plus the reply's
     own). The reply's search pv past the reply is the free line; the aim
     is forced at each of the tested side's moves on it (see _aim_attempts)
     and its best attempt scored against the line's eval. Refuted: the aim
     is legal nowhere on the full horizon, or its best attempt trails by
-    more than PLAY_OUT_MARGIN_CP (the branch and the line root search
+    more than the margin cap (the branch and the line root search
     different depths at that node, so the tighter margin would be noise).
     Untested: the line ends short with the aim never legal. A line on
     which the tested side mates holds, whatever the aim. All at
-    PLAY_OUT_DEPTH. `search_cache`: see make_analyze_tool."""
+    the play_out depth cap. `search_cache`: see make_analyze_tool."""
     cache = search_cache or SearchCache()
 
     async def test_aim(input_: dict, *, cancel_token: CancelToken) -> dict:
@@ -2665,7 +2672,8 @@ def make_test_aim_tool(
             return {**tool_error(kind, detail), FEN_KEY: after.fen()}
         test.replies += 1
 
-        limit = chess.engine.Limit(depth=min(PLAY_OUT_DEPTH, _max_depth(settings_provider)))
+        caps = _caps(settings_provider)
+        limit = chess.engine.Limit(depth=min(caps.depth, _max_depth(settings_provider)))
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
         await _publish_search_start(bus, game_id)
         search_kw = dict(
@@ -2680,8 +2688,8 @@ def make_test_aim_tool(
             if searched is None:
                 return {**out, _CANCELLED_KEY: True}
             best_info, reply_info = searched
-            # PLAY_OUT_DEPTH is too shallow for the recommend margin.
-            if _is_dominated(reply, best_info, reply_info, after.turn, PLAY_OUT_MARGIN_CP):
+            # the play_out depth is too shallow for the recommend margin
+            if _is_dominated(reply, best_info, reply_info, after.turn, caps.margin_cp):
                 return {**out, SOUND_KEY: False, REASON_KEY: _UNSOUND_REASON}
             node = after.copy()
             node.push(reply)
@@ -2703,7 +2711,7 @@ def make_test_aim_tool(
         mates = line_mate is not None and line_mate > 0
         falls_short = (
             walk.best is not None and line_cp is not None
-            and walk.best[0] < line_cp - PLAY_OUT_MARGIN_CP
+            and walk.best[0] < line_cp - caps.margin_cp
         )
         # A line that stops short with the aim never legal says nothing
         # about the aim: the missing moves might have allowed it.

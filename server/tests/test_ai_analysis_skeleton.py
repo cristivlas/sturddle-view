@@ -165,3 +165,34 @@ async def test_concurrent_run_serializes_on_lock():
         list(chunks_b) + list(chunks_a),
     ]
     assert deltas in valid_orderings
+
+
+@pytest.mark.asyncio
+async def test_turn_opens_with_its_model_and_effort():
+    class _Named(CannedProvider):
+        _model = "model-x"
+
+        async def effort_in_force(self) -> str:
+            return "high"
+
+    bus = EventBus()
+    queue = await bus.subscribe()
+    coord = AIAnalysisCoordinator(bus, _Named())
+    await coord.run(game_id="g1")
+    events = await _drain(bus, queue, until_done=True)
+    first = events[0]
+    assert first.kind == "ai_turn_info"
+    assert first.game_id == "g1"
+    assert {k: first.payload[k] for k in ("model", "effort")} == {"model": "model-x", "effort": "high"}
+    # replayed, so a client that joins later titles the panel the same
+    assert coord.replay()[0]["kind"] == "ai_turn_info"
+
+
+@pytest.mark.asyncio
+async def test_stand_in_without_a_model_sends_no_turn_info():
+    bus = EventBus()
+    queue = await bus.subscribe()
+    coord = AIAnalysisCoordinator(bus, CannedProvider())
+    await coord.run(game_id="g1")
+    events = await _drain(bus, queue, until_done=True)
+    assert "ai_turn_info" not in [e.kind for e in events]
