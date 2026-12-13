@@ -62,7 +62,7 @@ from ..config import (
     _DEFAULT_HVE_WINPROB_DROP_CAP,
     _DEFAULT_HVE_WINPROB_SCALE_CP,
 )
-from ..engines import UCI_OPT_MULTIPV, UCI_OPT_OWNBOOK
+from ..engines import UCI_OPT_OWNBOOK, multipv_cap
 from ..env_utils import env_float
 from ..error_detail import ERROR_KEY
 from ..events import (
@@ -389,16 +389,6 @@ async def _final_lines(analysis) -> dict[int, dict]:
         if info.get(_INFO_PV) and info.get(_INFO_SCORE) is not None:
             final[info.get(_INFO_MULTIPV, _BEST_RANK)] = info
     return final
-
-
-def _multipv_cap(engine, want: int) -> int:
-    """`want` lines capped by the engine's MultiPV max; 0 when it has no
-    MultiPV option or the cap leaves a single line."""
-    opt = engine.options.get(UCI_OPT_MULTIPV)
-    if opt is None:
-        return 0
-    lines = want if opt.max is None else min(want, opt.max)
-    return lines if lines > 1 else 0
 
 
 def _safe_name(name: str) -> str:
@@ -2416,7 +2406,7 @@ class HumanVsEngine:
         """0 = per-move sweep."""
         if not getattr(self._settings, "hve_sweep_multipv", _DEFAULT_HVE_SWEEP_MULTIPV):
             return 0
-        return _multipv_cap(engine, n_moves)
+        return multipv_cap(engine, n_moves)
 
     async def _off_clock(self, coro, analysis, game_id: str, gen: int):
         """Await `coro` with the turn stopwatch held at zero. Once stale,
@@ -2601,7 +2591,7 @@ class HumanVsEngine:
         await self._publish_search_start(game_id)
         want = getattr(self._settings, ANALYSIS_MULTIPV_KEY, _DEFAULT_ANALYSIS_MULTIPV)
         try:
-            with await engine.analysis(board, multipv=_multipv_cap(engine, want) or None) as analysis:
+            with await engine.analysis(board, multipv=multipv_cap(engine, want) or None) as analysis:
                 self._analysis = analysis
                 await self._pump_engine_info(analysis, game_id, board, cache_payload=True)
                 best = await analysis.wait()

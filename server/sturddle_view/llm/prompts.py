@@ -180,7 +180,12 @@ COACH_ADDENDUM = (
     + _BOOK_REPLY_EXEMPTION
     + _IDEAS_WORKFLOW
     + _REPORT_LINE_RULE
-    + "Close on the move you recommended: name it, and never explain a "
+    + "Leave out `recommend_move`'s depth for the max -- a shallower "
+    "check can confirm a blunder. A quiet move (no capture, check or "
+    "promotion) always gets the max: what punishes it shows up late. Pass "
+    "a lower depth only for a forcing move that clearly stands out, with "
+    "no close candidates and no eval that swung between your searches. "
+    "Close on the move you recommended: name it, and never explain a "
     "different one.\n"
 )
 

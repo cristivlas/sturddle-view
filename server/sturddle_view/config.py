@@ -41,8 +41,8 @@ _DEFAULT_AI_MAX_RECOMMEND_FAILURES = 2
 # Settings field default and the tool-level clamp share one literal.
 # ANALYZE_MAX_DEPTH clamps any tool's per-call depth; VERIFICATION_DEPTH is
 # the end-of-turn recommend-verifier floor.
-_DEFAULT_AI_ANALYZE_MAX_DEPTH = 30
-_DEFAULT_AI_VERIFICATION_DEPTH = 25
+_DEFAULT_AI_ANALYZE_MAX_DEPTH = 32
+_DEFAULT_AI_VERIFICATION_DEPTH = 15
 
 # Default time control for new games (and the idle clock placeholder before
 # any game starts). The Settings field defaults and HumanVsEngine share these
