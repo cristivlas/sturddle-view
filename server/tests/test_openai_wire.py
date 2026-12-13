@@ -222,6 +222,19 @@ async def test_thinking_on_requests_low_effort_with_summary(monkeypatch):
     assert "reasoning" not in cls.last_body
 
 
+@pytest.mark.parametrize("effort, sent", [
+    ("high", "high"),
+    ("", "low"),      # nothing saved: the default
+    ("max", "low"),   # not a level offered here
+])
+@pytest.mark.asyncio
+async def test_thinking_effort_setting_reaches_the_wire(monkeypatch, effort, sent):
+    cls = _install_stream(monkeypatch)
+    p = OpenAIProvider(api_key="k", model="m", thinking_enabled=True, thinking_effort=effort)
+    await _drain(p)
+    assert cls.last_body["reasoning"] == {"effort": sent, "summary": "auto"}
+
+
 class _RefusingResponse(_StreamResponse):
     status_code = 400
     body = b'{"error":{"message":"Unsupported parameter: \'reasoning.effort\' is not supported with this model."}}'

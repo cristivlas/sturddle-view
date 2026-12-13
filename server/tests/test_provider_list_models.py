@@ -269,19 +269,24 @@ def _client_for_provider(tmp_path, *, provider: str, api_key: str = "", base_url
 
 
 def test_endpoint_returns_models_for_ollama(tmp_path, monkeypatch):
-    body = {"data": [{"id": "gemma2:latest"}, {"id": "llama3:8b"}]}
+    body = {"data": [{"id": "gemma2:latest"}, {"id": "qwen3:8b"}]}
     _install_fake_httpx(
         monkeypatch, ollama_mod, _FakeResponse(200, body),
         post_responses={
             "gemma2:latest": _tool_capable("gemma2:latest"),
-            "llama3:8b": _tool_capable("llama3:8b"),
+            "qwen3:8b": _FakeResponse(200, {"capabilities": ["completion", "tools", "thinking"]}),
         },
     )
 
     with _client_for_provider(tmp_path, provider="ollama", base_url="http://fake") as c:
         r = c.get("/settings/ai/models")
         assert r.status_code == 200, r.text
-        assert sorted(r.json()["models"]) == ["gemma2:latest", "llama3:8b"]
+        assert sorted(r.json()["models"]) == ["gemma2:latest", "qwen3:8b"]
+        # the thinking capability decides whether the model gets the toggle
+        assert r.json()["thinking"] == {
+            "gemma2:latest": {"mode": "none", "always_on": False, "efforts": []},
+            "qwen3:8b": {"mode": "toggle", "always_on": False, "efforts": []},
+        }
 
 
 def test_endpoint_returns_5xx_when_provider_unreachable(tmp_path, monkeypatch):
@@ -306,9 +311,12 @@ def test_endpoint_returns_models_for_gemini(tmp_path, monkeypatch):
     from sturddle_view.llm import gemini as gemini_mod
     # Native /v1beta/models shape; only generateContent models survive.
     body = {"models": [
-        {"name": "models/gemini-2.5-flash",
+        {"name": "models/gemini-2.5-flash", "thinking": True,
          "supportedGenerationMethods": ["generateContent"]},
+        # no `thinking` field: unknown, so it keeps the toggle
         {"name": "models/gemini-2.5-pro",
+         "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemma-3", "thinking": False,
          "supportedGenerationMethods": ["generateContent"]},
     ]}
     _install_fake_httpx(monkeypatch, gemini_mod, _FakeResponse(200, body))
@@ -316,7 +324,13 @@ def test_endpoint_returns_models_for_gemini(tmp_path, monkeypatch):
     with _client_for_provider(tmp_path, provider="gemini", api_key="k") as c:
         r = c.get("/settings/ai/models")
         assert r.status_code == 200, r.text
-        assert sorted(r.json()["models"]) == ["gemini-2.5-flash", "gemini-2.5-pro"]
+        assert sorted(r.json()["models"]) == ["gemini-2.5-flash", "gemini-2.5-pro", "gemma-3"]
+        efforts = {"mode": "toggle", "always_on": False, "efforts": ["low", "medium", "high"]}
+        assert r.json()["thinking"] == {
+            "gemini-2.5-flash": efforts,
+            "gemini-2.5-pro": efforts,
+            "gemma-3": {"mode": "none", "always_on": False, "efforts": []},
+        }
 
 
 def test_endpoint_returns_5xx_for_gemini_without_key(tmp_path):
@@ -336,6 +350,9 @@ def test_endpoint_returns_models_for_openai(tmp_path, monkeypatch):
         r = c.get("/settings/ai/models")
         assert r.status_code == 200, r.text
         assert r.json()["models"] == ["gpt-5"]
+        assert r.json()["thinking"] == {
+            "gpt-5": {"mode": "toggle", "always_on": False, "efforts": ["low", "medium", "high"]},
+        }
 
 
 def test_put_settings_does_not_evict_ollama_models(tmp_path, monkeypatch):

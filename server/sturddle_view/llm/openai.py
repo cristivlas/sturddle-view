@@ -33,7 +33,10 @@ from .base import (
     LLMProvider,
     Message,
     ProviderChunk,
+    REASONING_EFFORTS,
     ToolWireSpec,
+    reasoning_effort,
+    thinking_entry,
 )
 from .openai_compat import (
     iter_sse_json,
@@ -53,11 +56,13 @@ _NON_CHAT_MARKERS = (
     "embedding", "instruct", "deep-research",
 )
 
-# Reasoning when thinking is on: "low" turns it on without the larger
-# budgets that dominate latency; summaries feed the Thinking block. Off
-# sends no reasoning field -- the model's default, since some models
-# can't turn reasoning off at all.
-_REASONING_ON = {"effort": "low", "summary": "auto"}
+# Reasoning efforts on offer when thinking is on, the default first: "low"
+# turns it on without the larger budgets that dominate latency. Values are
+# model-dependent and /models says nothing about them; these three are the
+# common ground of the documented models. Summaries feed the Thinking block. Off
+# sends no reasoning field -- the model's default, since some models can't
+# turn reasoning off at all.
+_REASONING_SUMMARY = "auto"
 
 _ITEM_FUNCTION_CALL = "function_call"
 _ITEM_REASONING = "reasoning"
@@ -167,11 +172,13 @@ class OpenAIProvider(LLMProvider):
         *,
         base_url: str = DEFAULT_BASE_URL,
         thinking_enabled: bool = False,
+        thinking_effort: str = "",
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._base_url = base_url.rstrip("/")
         self._thinking_enabled = thinking_enabled
+        self._thinking_effort = reasoning_effort(thinking_effort)
 
     def _auth_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}", **JSON_HEADERS}
@@ -194,6 +201,11 @@ class OpenAIProvider(LLMProvider):
             body = resp.json()
         ids = (m.get("id") for m in body.get("data") or [] if isinstance(m, dict))
         return sorted({i for i in ids if isinstance(i, str) and _is_chat_model(i)})
+
+    def thinking_caps(self, models: list[str]) -> dict[str, dict]:
+        # No capability metadata: every model gets the toggle, and one that
+        # can't reason refuses the request (ThinkingUnsupported).
+        return {m: thinking_entry(efforts=REASONING_EFFORTS) for m in models}
 
     def stream(
         self,
@@ -226,7 +238,7 @@ class OpenAIProvider(LLMProvider):
         # `thinking=False` forces it off for this call (verifier sub-runs);
         # otherwise honor the provider default.
         if thinking is not False and self._thinking_enabled:
-            body["reasoning"] = _REASONING_ON
+            body["reasoning"] = {"effort": self._thinking_effort, "summary": _REASONING_SUMMARY}
 
         return self._stream_round(body, transcript, round_index)
 

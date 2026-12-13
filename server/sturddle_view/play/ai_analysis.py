@@ -116,6 +116,7 @@ from .tools_engine import (
     PLAY_OUT_IDEA_KEY,
     PLAY_OUT_TOOL_NAME,
     RECOMMEND_MOVE_TOOL_NAME,
+    REPLACED_KEY,
     REFUTED_KEY,
     REPORT_LINE_TOOL_NAME,
     SOUND_KEY,
@@ -141,6 +142,9 @@ RecommendVerifier = Callable[[chess.Move, int | None, CancelToken], Awaitable[di
 # Runs at turn start, once the search cache is fresh; what it returns is
 # appended to the opening user message.
 TurnPrep = Callable[[], str | None]
+# What else the searches depend on (the analysis engine and its options):
+# a turn keeps the last turn's searches only while it and the position hold.
+CacheScopeProvider = Callable[[], object]
 
 
 log = logging.getLogger(__name__)
@@ -810,6 +814,8 @@ def _is_accepted_recommend(output) -> bool:
 # one. A delegate's withheld "holds" still carries its refutation.
 _REPLAYED_LINE_KEYS = {
     PLAY_OUT_TOOL_NAME: LINE_KEY,
+    # a move recommend_move put in place of the model's comes with its line
+    RECOMMEND_MOVE_TOOL_NAME: LINE_KEY,
     TEST_AIM_TOOL_NAME: LINE_KEY,
     _DELEGATE_TOOL_NAME: _REFUTATION_KEY,
 }
@@ -1272,6 +1278,7 @@ class AIAnalysisCoordinator:
         book_provider: BookProvider | None = None,
         play_out_record: PlayOutRecord | None = None,
         turn_prep: TurnPrep | None = None,
+        cache_scope_provider: CacheScopeProvider | None = None,
     ) -> None:
         self._bus = bus
         # Default provider for callers that don't supply one per turn.
@@ -1293,6 +1300,8 @@ class AIAnalysisCoordinator:
         # Cleared at turn start (position is stable within a turn, not
         # across). None when the tools aren't cache-wired (tests).
         self._search_cache = search_cache
+        self._search_cache_scope: object = None
+        self._cache_scope_provider = cache_scope_provider
         # The narrator's play_out lines and first moves, shared with the
         # play_out and recommend_move tools. Cleared at turn start like the
         # search cache. None when the tools aren't wired (tests).
@@ -1401,10 +1410,18 @@ class AIAnalysisCoordinator:
             self._task = asyncio.current_task()
             self._cancel_token = CancelToken()
             self._active_provider = active
-            # New turn -> the live position has moved; stale searches must
-            # not satisfy this turn's requests.
+            # Searches are keyed by position: a new turn on the same one, with
+            # the same engine, reuses them; refutations are the turn's own.
             if self._search_cache is not None:
-                self._search_cache.clear()
+                board = self._board_provider() if self._board_provider is not None else None
+                scope = (
+                    board.epd() if board is not None else None,
+                    self._cache_scope_provider() if self._cache_scope_provider is not None else None,
+                )
+                if scope != self._search_cache_scope:
+                    self._search_cache.clear()
+                    self._search_cache_scope = scope
+                self._search_cache.clear_refuted()
             if self._play_out_record is not None:
                 self._play_out_record.clear()
             if self._turn_prep is not None:
@@ -1987,8 +2004,9 @@ class AIAnalysisCoordinator:
                 # is as redundant as success) -- and always the raw
                 # result: the red-team hold below is per-call policy.
                 st.last_call = (key, tool_output)
-        # Hold the first un-red-teamed accept (one-shot; book move and
-        # fallback exempt) BEFORE any event/transcript sees the output, so
+        # Hold the first un-red-teamed accept (one-shot; book move, fallback,
+        # a move recommend_move put in place of the model's, and one already
+        # accepted exempt) BEFORE any event/transcript sees the output, so
         # the UI, the transcript, and the model all read the same result.
         if (
             config.track_recommend
@@ -1999,7 +2017,8 @@ class AIAnalysisCoordinator:
             and not st.red_teamed
             and not st.red_team_nudge_sent
             and _is_accepted_recommend(tool_output)
-            and tool_output["uci"] != config.book_move_uci
+            and not tool_output.get(REPLACED_KEY)
+            and tool_output["uci"] not in (config.book_move_uci, st.recommended_uci)
         ):
             st.red_team_nudge_sent = True
             tool_output = {

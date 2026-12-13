@@ -249,6 +249,16 @@ class Engine:
         )
 
 
+def multipv_cap(engine, want: int) -> int:
+    """`want` lines capped by the engine's MultiPV max; 0 when it has no
+    MultiPV option or the cap leaves a single line."""
+    opt = engine.options.get(UCI_OPT_MULTIPV)
+    if opt is None:
+        return 0
+    lines = want if opt.max is None else min(want, opt.max)
+    return lines if lines > 1 else 0
+
+
 # MultiPV declared without a max: no cap, as analysis treats it.
 MULTIPV_UNBOUNDED = 2**31 - 1
 

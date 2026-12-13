@@ -147,6 +147,30 @@ def test_ai_thinking_budget_non_integer_rejected(client):
     assert r.status_code == 400
 
 
+# --- AI thinking: remembered per provider + model -------------------------
+
+def test_ai_thinking_follows_the_model(client):
+    _put(client, {"ai_provider": "anthropic", "ai_model": "claude-a",
+                  "ai_thinking_enabled": True, "ai_thinking_budget_tokens": 2048,
+                  "ai_thinking_effort": "high"})
+    # a model with nothing saved reads the defaults
+    other = _put(client, {"ai_model": "claude-b"}).json()
+    assert other["ai_thinking_enabled"] is False
+    assert other["ai_thinking_effort"] == ""
+    assert other["ai_thinking_budget_tokens"] != 2048
+    _put(client, {"ai_provider": "openai", "ai_model": "gpt-x", "ai_thinking_effort": "low"})
+    back = _put(client, {"ai_provider": "anthropic", "ai_model": "claude-a"}).json()
+    assert back["ai_thinking_enabled"] is True
+    assert back["ai_thinking_budget_tokens"] == 2048
+    assert back["ai_thinking_effort"] == "high"
+
+
+def test_ai_thinking_effort_rejects_unknown_level(client):
+    r = _put(client, {"ai_thinking_effort": "ludicrous"})
+    assert r.status_code == 400
+    assert "ai_thinking_effort" in r.json()["detail"]
+
+
 # --- AI depth caps: floor enforced ---------------------------------------
 
 @pytest.mark.parametrize("field", ["ai_analyze_max_depth", "ai_verification_depth"])

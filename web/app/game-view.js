@@ -759,6 +759,8 @@ function applyBoardUpdate(ctx, evt) {
       ctx.previewActive = false;
       ctx.previewFen = null;
       board.enableInput(ctx.previewInputWasEnabled);
+      // the followed search's fields belong to another position
+      clearEngineInfoFields(ctx);
     }
     // Suppress animation when the incoming FEN matches the current one.
     // cm-chessboard otherwise re-runs its 200ms animation queue on a
@@ -888,7 +890,43 @@ function showsPosition(ctx, fen) {
   return !!shown && fenShown(fen) === fenShown(shown);
 }
 
+// Shows `fen` in place of the live position; input stays off until endPreview.
+function startPreview(ctx, fen, animate) {
+  if (!ctx.previewActive) ctx.previewInputWasEnabled = ctx.board.isInputEnabled();
+  ctx.previewActive = true;
+  ctx.previewFen = fen;
+  ctx.board.enableInput(false);
+  ctx.board.setPosition(fen, null, animate);
+}
+
+// Back to the live position, without the preview's search on it.
+function endPreview(ctx, animate) {
+  if (!ctx.previewActive) return;
+  ctx.previewActive = false;
+  ctx.previewFen = null;
+  ctx.board.setPosition(ctx.currentFen, null, animate);
+  ctx.board.enableInput(ctx.previewInputWasEnabled);
+  ctx.board.clearAnalysisArrows();
+  resetArrowNumbering(ctx);
+  clearEngineInfoFields(ctx);
+}
+
+// An AI search of another position: the board moves there to show it, and
+// back once a search of the live position comes in.
+function followSearch(ctx, fen) {
+  if (ctx.editing || ctx.boardHold || !ctx.followSearches?.()) return;
+  if (fenShown(fen) === fenShown(ctx.currentFen)) {
+    endPreview(ctx, false);
+    return;
+  }
+  startPreview(ctx, fen, false);
+  ctx.board.clearAnalysisArrows();
+  resetArrowNumbering(ctx);
+  clearEngineInfoFields(ctx);
+}
+
 function applyEngineInfo(ctx, evt) {
+  if (evt.payload.fen && !showsPosition(ctx, evt.payload.fen)) followSearch(ctx, evt.payload.fen);
   if (!showsPosition(ctx, evt.payload.fen)) return;
   const squares = ctx.editing ? null : uciSquares(evt.payload.pv_uci?.[0]);
   const rank = evt.payload.multipv ?? BEST_RANK;
@@ -1193,19 +1231,11 @@ function buildViewApi(ctx) {
     previewPosition(rawFen, { animate = true } = {}) {
       const fen = rawFen?.trim() === STARTPOS_ALIAS ? INITIAL_FEN : rawFen;
       if (!fen || fen === ctx.currentFen) return;
-      if (!ctx.previewActive) ctx.previewInputWasEnabled = ctx.board.isInputEnabled();
-      ctx.previewActive = true;
-      ctx.previewFen = fen;
-      ctx.board.enableInput(false);
-      ctx.board.setPosition(fen, null, animate);
+      startPreview(ctx, fen, animate);
     },
-    restorePosition({ animate = true } = {}) {
-      if (!ctx.previewActive) return;
-      ctx.previewActive = false;
-      ctx.previewFen = null;
-      ctx.board.setPosition(ctx.currentFen, null, animate);
-      ctx.board.enableInput(ctx.previewInputWasEnabled);
-    },
+    restorePosition({ animate = true } = {}) { endPreview(ctx, animate); },
+    // `when()` true: AI searches of other positions show on the board.
+    setFollowSearches(when) { ctx.followSearches = when; },
     // Hold piece rendering across a stop-analysis/resume/move round trip:
     // board_updates still apply (FEN text, move list, ...) but pieces
     // don't, so the stale pre-move echo from stop_analysis can't snap an
@@ -1392,6 +1422,7 @@ export function mountGameView(container, opts = {}) {
     previewActive: false,
     previewFen: null,
     previewInputWasEnabled: false,
+    followSearches: null,
     // Piece-rendering hold during an optimistic move's stop/resume window;
     // see holdBoard/releaseBoard.
     boardHold: false,

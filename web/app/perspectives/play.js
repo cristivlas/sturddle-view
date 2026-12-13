@@ -540,9 +540,9 @@ function dispatchAiEvent(aiCtx, evt) {
     case KIND.AI_TOOL_CALL_COMPLETE: {
       const p = evt.payload || {};
       setAiToolCallResult({ toolUseId: p.tool_use_id, output: p.output });
-      if (p.name === ANALYZE_TOOL_NAME) view.restorePosition({ animate: false });
       // A finished step's search stays shown: its tool is still running.
       if (!isAiProgressStep(p.name)) {
+        view.restorePosition({ animate: false });
         view.clearArrows();
         view.clearEngineInfo();
       }
@@ -2699,6 +2699,7 @@ export const playPerspective = {
       isUnmounted: () => !!state.unmounted,
     };
     rehydrateAiPanel(ai, aiCtx);
+    view.setFollowSearches(() => aiTurnInFlight(state));
 
     // --- Hook events for control-bar state changes (board state changes
     //     are GameView's responsibility). ---

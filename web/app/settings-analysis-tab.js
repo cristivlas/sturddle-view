@@ -10,9 +10,19 @@ const AI_API_KEY_KEY = "ai_api_key";
 const AI_API_KEY_SET_KEY = "ai_api_key_set";
 const AI_THINKING_ENABLED_KEY = "ai_thinking_enabled";
 const AI_THINKING_BUDGET_TOKENS_KEY = "ai_thinking_budget_tokens";
+const AI_THINKING_EFFORT_KEY = "ai_thinking_effort";
 const AI_THINKING_BUDGET_MIN = 1024;
-// Server-resolved thinking wire shape (see /settings/ai/models).
+// Per-model thinking controls, server-resolved (see /settings/ai/models):
+// { mode, always_on, efforts }. A model the server didn't describe gets a
+// plain on/off toggle.
 const THINKING_MODE_ADAPTIVE = "adaptive";
+const THINKING_MODE_EXTENDED = "extended";
+const THINKING_MODE_NONE = "none";
+const THINKING_CAPS_UNKNOWN = { mode: "toggle", always_on: false, efforts: [] };
+// "" = the model's own default level.
+const THINKING_EFFORT_LABELS = {
+  "": "Default", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",
+};
 const AI_MAX_TOOL_ROUNDS_KEY = "ai_max_tool_rounds";
 const AI_VERIFIER_MAX_ROUNDS_KEY = "ai_verifier_max_rounds";
 const AI_ANALYZE_MAX_DEPTH_KEY = "ai_analyze_max_depth";
@@ -148,7 +158,7 @@ function setModelOptions(select, models, current) {
 //    selection persists as analysis_engine_id; the Lines input beside it
 //    (analysis_multipv) shows only in this mode, for a MultiPV engine.
 // The hint row below it carries fetch-failure text.
-function buildAiModelRow({ initial, putSettings, putSettingsDebounced, debounce, isAiOn }) {
+function buildAiModelRow({ initial, putSettings, debounce, isAiOn, saveModel }) {
   const row = document.createElement("div");
   row.className = "settings-row ai-row ai-model-row";
   const field = document.createElement("div");
@@ -166,9 +176,10 @@ function buildAiModelRow({ initial, putSettings, putSettingsDebounced, debounce,
   // model, so a successful fetch only adds options (no widget swap).
   input.style.display = "none";
   setModelOptions(select, [], input.value);
+  const saveModelDebounced = debounce(saveModel, SETTINGS_PUT_DEBOUNCE_MS);
   input.addEventListener("input", () => {
     initial[AI_MODEL_KEY] = input.value;
-    putSettingsDebounced({ [AI_MODEL_KEY]: input.value });
+    saveModelDebounced(input.value);
   });
   select.addEventListener("change", () => {
     if (!select.value) return;
@@ -177,7 +188,7 @@ function buildAiModelRow({ initial, putSettings, putSettingsDebounced, debounce,
     if (isAiOn()) {
       // kept current so a models refresh re-selects it
       initial[AI_MODEL_KEY] = select.value;
-      putSettings({ [AI_MODEL_KEY]: select.value });
+      saveModel(select.value);
     } else {
       // kept current so an engine-list refresh re-selects it
       initial[ANALYSIS_ENGINE_KEY] = select.value;
@@ -297,11 +308,12 @@ function buildAiUrlRow({ initial, dialog, putSettings, onUrlCommitted, isExitTar
   return { row, input };
 }
 
-// Extended-thinking row: mode select (Off/On) + budget input. Budget
-// visibility depends on provider + mode + adaptive-model capability, so
-// `getAdaptive` is injected (the model-row interplay lives in the
-// controller). Returns the divider, row, controls, and syncBudgetVisibility.
-function buildAiThinkingRow({ initial, putSettings, debounce, getProvider, getAdaptive }) {
+// Extended-thinking row: mode select (Off/On) + budget input + effort
+// select. Which of them show depends on the selected model's thinking
+// controls, so `getCaps` is injected (the model-row interplay lives in the
+// controller). The values are the selected model's own: `load` takes them
+// from a settings snapshot, on every model change.
+function buildAiThinkingRow({ initial, putSettings, getCaps }) {
   const divider = document.createElement("hr");
   divider.className = "settings-divider";
   const row = document.createElement("div");
@@ -316,39 +328,85 @@ function buildAiThinkingRow({ initial, putSettings, debounce, getProvider, getAd
   budget.setAttribute("label", "Budget (tokens)");
   budget.min = String(AI_THINKING_BUDGET_MIN);
   budget.step = "1024";
-  budget.value = String(initial[AI_THINKING_BUDGET_TOKENS_KEY] || AI_THINKING_BUDGET_MIN);
   budget.className = "ai-thinking-budget";
+  const effort = document.createElement("wa-select");
+  effort.size = "small";
+  effort.setAttribute("label", "Effort");
+  effort.className = "ai-thinking-effort";
   // Static options -- never replaced, so wa-select never loses its value.
-  for (const [v, label] of [["off", "Off"], ["on", "On"]]) {
+  const [offOpt, onOpt] = [["off", "Off"], ["on", "On"]].map(([v, label]) => {
     const opt = document.createElement("wa-option");
     opt.value = v;
     opt.textContent = label;
-    mode.append(opt);
-  }
-  mode.value = initial[AI_THINKING_ENABLED_KEY] ? "on" : "off";
-  row.append(mode, budget);
-  const syncBudgetVisibility = () => {
-    const on = mode.value === "on";
-    const isAnthropic = getProvider() === "anthropic";
-    const adaptive = isAnthropic && getAdaptive();
-    // Budget shows for Anthropic-on-non-adaptive only.
-    const showBudget = on && isAnthropic && !adaptive;
+    return opt;
+  });
+  mode.append(offOpt, onOpt);
+  row.append(mode, budget, effort);
+  // The selected model's saved values.
+  let enabled = false;
+  let savedEffort = "";
+  // Efforts the effort select currently lists (joined), to rebuild it
+  // only when they change.
+  let listedEfforts = null;
+  const syncEffortOptions = (efforts) => {
+    const key = efforts.join("|");
+    if (key !== listedEfforts) {
+      listedEfforts = key;
+      effort.replaceChildren(...efforts.map((level) => {
+        const opt = document.createElement("wa-option");
+        opt.value = level;
+        opt.textContent = THINKING_EFFORT_LABELS[level] ?? level;
+        return opt;
+      }));
+    }
+    // a level this model doesn't take reads as its default (the first)
+    effort.value = efforts.includes(savedEffort) ? savedEffort : (efforts[0] ?? "");
+  };
+  const sync = () => {
+    const caps = getCaps();
+    const unsupported = caps.mode === THINKING_MODE_NONE;
+    // A model without thinking shows the row only while it is still on
+    // (a default from before the setting was per model), to turn it off.
+    row.style.display = unsupported && !enabled ? "none" : "";
+    const on = enabled || caps.always_on;
+    offOpt.disabled = caps.always_on;
+    onOpt.textContent = unsupported ? "On (unsupported)"
+      : caps.always_on ? "Always on"
+      : caps.mode === THINKING_MODE_ADAPTIVE ? "On (adaptive)" : "On";
+    mode.value = on ? "on" : "off";
+    const showBudget = on && caps.mode === THINKING_MODE_EXTENDED;
     budget.style.display = showBudget ? "" : "none";
     budget.disabled = !showBudget;
-    const onOpt = mode.querySelector("wa-option[value='on']");
-    if (onOpt) onOpt.textContent = adaptive ? "On (adaptive)" : "On";
+    const efforts = unsupported ? [] : caps.efforts;
+    syncEffortOptions(efforts);
+    effort.style.display = on && efforts.length ? "" : "none";
   };
+  const load = (settings) => {
+    enabled = !!settings[AI_THINKING_ENABLED_KEY];
+    savedEffort = settings[AI_THINKING_EFFORT_KEY] || "";
+    budget.value = String(settings[AI_THINKING_BUDGET_TOKENS_KEY] || AI_THINKING_BUDGET_MIN);
+    sync();
+  };
+  // Each carries the model shown, so it lands on that model's entry even
+  // while a typed model id is still waiting to be saved.
+  const putThinking = (fields) => putSettings({ [AI_MODEL_KEY]: initial[AI_MODEL_KEY], ...fields });
   mode.addEventListener("change", () => {
-    putSettings({ [AI_THINKING_ENABLED_KEY]: mode.value !== "off" });
-    syncBudgetVisibility();
+    enabled = mode.value !== "off";
+    putThinking({ [AI_THINKING_ENABLED_KEY]: enabled });
+    sync();
   });
-  const persistBudget = debounce(() => {
+  effort.addEventListener("change", () => {
+    savedEffort = effort.value;
+    putThinking({ [AI_THINKING_EFFORT_KEY]: savedEffort });
+  });
+  // On commit, not per keystroke: a delayed save could land after a model switch.
+  budget.addEventListener("change", () => {
     const n = Number(budget.value);
     if (!Number.isFinite(n) || n < AI_THINKING_BUDGET_MIN) return;
-    putSettings({ [AI_THINKING_BUDGET_TOKENS_KEY]: n });
-  }, SETTINGS_PUT_DEBOUNCE_MS);
-  budget.addEventListener("input", persistBudget);
-  return { divider, row, mode, budget, syncBudgetVisibility };
+    putThinking({ [AI_THINKING_BUDGET_TOKENS_KEY]: n });
+  });
+  load(initial);
+  return { divider, row, mode, budget, effort, sync, load };
 }
 
 // Numeric agent-loop caps: round budgets (rounds row) + search-depth caps
@@ -386,7 +444,7 @@ function buildAiCapRows({ initial, debounce, putSettings }) {
 // reactive controller -- provider selection drives derived
 // visibility/lockout/model-routing across rows (applyAiProviderVisibility,
 // applyAiEnabledLockout, refreshModelRow, syncThinkingOptions).
-export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngineId, putSettings, putSettingsDebounced, debounce }) {
+export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngineId, putSettings, debounce }) {
   // setEngines() swaps these when the Engines tab adds or removes one.
   let engines = engineList;
   let activeId = activeEngineId;
@@ -399,23 +457,28 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
   panel.name = SETTINGS_TAB_ANALYSIS;
 
   const { row: aiProviderRow, select: aiProvider, isAiOn } = buildAiProviderRow(initial);
+  // Thinking settings are per model: the PUT's answer carries the new
+  // model's, unless a later change already replaced it.
+  const saveModel = async (model) => {
+    const saved = await putSettings({ [AI_MODEL_KEY]: model });
+    if (saved && saved[AI_MODEL_KEY] === initial[AI_MODEL_KEY]) aiThinking.load(saved);
+  };
   const {
     row: aiModelRow, label: aiModelLabel, select: aiModelSelect, input: aiModelInput,
     lines: aiLinesInput, hint: aiModelHint, hintText: aiModelHintText,
-  } = buildAiModelRow({ initial, putSettings, putSettingsDebounced, debounce, isAiOn });
+  } = buildAiModelRow({ initial, putSettings, debounce, isAiOn, saveModel });
 
-  // model id -> "adaptive" | "extended" | "none" (/settings/ai/models).
-  // Unknown ids read as non-adaptive; cosmetic only -- the server
-  // re-resolves authoritatively at stream time.
+  // model id -> its thinking controls (/settings/ai/models), for the
+  // current provider's list. Cosmetic only -- the server re-resolves
+  // authoritatively at stream time.
   let aiModelThinking = {};
 
-  const isAdaptiveModel = () => {
-    if (aiProvider.value !== "anthropic") return false;
+  const thinkingCaps = () => {
     const live = aiModelSelect.style.display === "none"
       ? aiModelInput.value
       : aiModelSelect.value;
     const model = live || initial[AI_MODEL_KEY] || "";
-    return aiModelThinking[model] === THINKING_MODE_ADAPTIVE;
+    return (isAiOn() && aiModelThinking[model]) || THINKING_CAPS_UNKNOWN;
   };
 
   // Forward-ref bridges: section builders wire these at construction, but
@@ -430,12 +493,10 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
     isExitTarget: (el) => !!el && aiProviderRow.contains(el),
   });
   const aiThinking = buildAiThinkingRow({
-    initial, putSettings, debounce,
-    getProvider: () => aiProvider.value,
-    getAdaptive: isAdaptiveModel,
+    initial, putSettings, getCaps: thinkingCaps,
   });
-  // Called on model/provider change to sync budget visibility + label.
-  const syncThinkingOptions = () => aiThinking.syncBudgetVisibility();
+  // Called on model/provider change to show the model's own controls.
+  const syncThinkingOptions = () => aiThinking.sync();
   aiModelSelect.addEventListener("change", syncThinkingOptions);
   aiModelInput.addEventListener("input", syncThinkingOptions);
 
@@ -448,8 +509,8 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
     const usesKey = KEY_BASED_PROVIDERS.has(aiProvider.value);
     aiKey.row.style.display = !engineOnly && usesKey ? "" : "none";
     aiUrl.row.style.display = !engineOnly && !usesKey ? "" : "none";
-    // Budget visibility is owned by syncThinkingOptions (provider + mode +
-    // adaptive-model interplay).
+    // The thinking row's own visibility is syncThinkingOptions' (it
+    // follows the model).
     syncThinkingOptions();
   }
 
@@ -481,7 +542,7 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
     // fires no change event
     if (!initial[AI_MODEL_KEY] && shown) {
       initial[AI_MODEL_KEY] = shown;
-      putSettings({ [AI_MODEL_KEY]: shown });
+      saveModel(shown);
     }
     aiModelSelect.style.display = "";
     aiModelInput.style.display = "none";
@@ -569,12 +630,15 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
     } else {
       await putSettings({ [AI_ENABLED_KEY]: false });
     }
+    // the old provider's map says nothing about this one's models
+    aiModelThinking = {};
     try {
       const live = await api("GET", SETTINGS_PATH);
       initial[AI_MODEL_KEY] = live[AI_MODEL_KEY] || "";
       initial[AI_API_KEY_SET_KEY] = !!live[AI_API_KEY_SET_KEY];
       initial[ANALYSIS_ENGINE_KEY] = live[ANALYSIS_ENGINE_KEY] || "";
       aiModelInput.value = initial[AI_MODEL_KEY];
+      aiThinking.load(live);
     } catch { /* refreshModelRow still runs */ }
     applyAiProviderVisibility();
     applyAiEnabledLockout();
@@ -595,7 +659,7 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
     ["model-hint",       { row: aiModelHint,           inputs: [] }],
     ["api-key",          { row: aiKey.row,             inputs: [aiKey.input] }],
     ["base-url",         { row: aiUrl.row,             inputs: [aiUrl.input] }],
-    ["thinking",         { row: aiThinking.row,        inputs: [aiThinking.mode, aiThinking.budget] }],
+    ["thinking",         { row: aiThinking.row,        inputs: [aiThinking.mode, aiThinking.budget, aiThinking.effort] }],
     ["thinking-divider", { row: aiThinking.divider,    inputs: [] }],
     ["rounds",           { row: aiCaps.roundsRow,      inputs: [aiCaps.inputs[0], aiCaps.inputs[1]] }],
     ["depth",            { row: aiCaps.depthRow,       inputs: [aiCaps.inputs[2], aiCaps.inputs[3]] }],

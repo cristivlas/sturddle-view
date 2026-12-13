@@ -29,7 +29,11 @@ from .base import (
     LLMProvider,
     Message,
     ProviderChunk,
+    REASONING_EFFORTS,
+    THINKING_NONE,
     ToolWireSpec,
+    reasoning_effort,
+    thinking_entry,
     with_system_message,
 )
 from .inline_recovery import recover_inline_tool_calls
@@ -64,13 +68,14 @@ _CHAT_GENERATION_METHOD = "generateContent"
 # Native model names carry this prefix ("models/gemini-2.5-flash").
 _NATIVE_MODEL_PREFIX = "models/"
 
-# Gemini's compat surface maps a thinking budget onto OpenAI's
-# `reasoning_effort` enum. We pick "low" when thinking is enabled: it
-# turns reasoning on without spending the larger budgets that would
-# dominate latency on the free tier. budget_tokens is not honored by the
-# compat surface, so the Settings budget input stays Anthropic-only (the
-# UI already hides it for non-Anthropic providers).
-_REASONING_EFFORT_ON = "low"
+# Gemini's compat surface maps OpenAI's `reasoning_effort` enum onto a
+# thinking level or budget. These three are the efforts every model family
+# maps, the default first: "low" turns reasoning on without spending the
+# larger budgets that would dominate latency on the free tier.
+# budget_tokens is not honored by the compat surface, so the Settings
+# budget input stays Anthropic-only.
+# Native model field: whether the model supports thinking.
+_THINKING_FIELD = "thinking"
 
 
 class GeminiProvider(LLMProvider):
@@ -83,11 +88,15 @@ class GeminiProvider(LLMProvider):
         *,
         base_url: str = DEFAULT_BASE_URL,
         thinking_enabled: bool = False,
+        thinking_effort: str = "",
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._base_url = base_url.rstrip("/")
         self._thinking_enabled = thinking_enabled
+        self._thinking_effort = reasoning_effort(thinking_effort)
+        # Listed models reporting no thinking support (list_models).
+        self._no_thinking: set[str] = set()
 
     def _auth_headers(self) -> dict[str, str]:
         # Compat surface (chat/completions) takes OpenAI-style Bearer auth.
@@ -135,8 +144,19 @@ class GeminiProvider(LLMProvider):
                 continue
             # Strip the native prefix so the dropdown shows bare ids the
             # chat endpoint also accepts.
-            ids.append(name.removeprefix(_NATIVE_MODEL_PREFIX))
+            model_id = name.removeprefix(_NATIVE_MODEL_PREFIX)
+            ids.append(model_id)
+            # An absent field says nothing; only an explicit false counts.
+            if m.get(_THINKING_FIELD) is False:
+                self._no_thinking.add(model_id)
         return sorted(set(ids))
+
+    def thinking_caps(self, models: list[str]) -> dict[str, dict]:
+        return {
+            m: thinking_entry(THINKING_NONE) if m in self._no_thinking
+            else thinking_entry(efforts=REASONING_EFFORTS)
+            for m in models
+        }
 
     def stream(
         self,
@@ -171,7 +191,7 @@ class GeminiProvider(LLMProvider):
         # and so does a forced tool call (forcing is unverified with
         # reasoning on); otherwise honor the provider default.
         if thinking is not False and self._thinking_enabled and not forced:
-            body[REASONING_EFFORT_KEY] = _REASONING_EFFORT_ON
+            body[REASONING_EFFORT_KEY] = self._thinking_effort
 
         inner = stream_openai_compat(
             self,

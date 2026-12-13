@@ -1,8 +1,8 @@
-"""Capability-driven thinking-mode resolution (Anthropic provider).
+"""Capability-driven thinking resolution (Anthropic provider).
 
 Covers: capability-tree parsing, the unreachable-API name heuristic,
-cache seeding via list_models(), stream() wire shapes per mode, and the
-/settings/ai/models thinking map.
+cache seeding via list_models(), stream() wire shapes per mode (on, off,
+always-on, effort), and the /settings/ai/models thinking map.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from sturddle_view.llm.anthropic import (
     _thinking_mode_fallback,
     _thinking_mode_from_capabilities,
 )
-from sturddle_view.llm.base import LLMProvider
+from sturddle_view.llm.base import LLMProvider, thinking_entry
 from .conftest import REGISTRY_FILE
 
 _KEY = "k"
@@ -32,16 +32,27 @@ _BUDGET = 2048
 
 @pytest.fixture(autouse=True)
 def clear_thinking_cache():
-    anthropic_mod._thinking_mode_cache.clear()
+    anthropic_mod._thinking_caps_cache.clear()
     yield
-    anthropic_mod._thinking_mode_cache.clear()
+    anthropic_mod._thinking_caps_cache.clear()
 
 
-def _caps(adaptive: bool, enabled: bool) -> dict:
-    return {"capabilities": {"thinking": {"types": {
+def _caps(
+    adaptive: bool, enabled: bool, *, disabled: bool | None = None, efforts: tuple = (),
+) -> dict:
+    types = {
         "adaptive": {"supported": adaptive},
         "enabled": {"supported": enabled},
-    }}}}
+    }
+    if disabled is not None:
+        types["disabled"] = {"supported": disabled}
+    caps: dict = {"thinking": {"types": types}}
+    if efforts:
+        # xhigh is nullable on the wire
+        caps["effort"] = {"supported": True, "xhigh": None, **{
+            level: {"supported": True} for level in efforts
+        }}
+    return {"capabilities": caps}
 
 
 # ---------- Test fakes for httpx (GET + streaming POST) --------------
@@ -156,20 +167,24 @@ def test_fallback_heuristic(model, mode):
 
 
 @pytest.mark.asyncio
-async def test_list_models_seeds_thinking_modes(install_fake_httpx):
+async def test_list_models_seeds_thinking_caps(install_fake_httpx):
     install_fake_httpx({"data": [
-        {"id": "claude-a", **_caps(True, False)},
-        {"id": "claude-b", **_caps(False, True)},
+        {"id": "claude-a", **_caps(True, False, disabled=False, efforts=("low", "high", "max"))},
+        {"id": "claude-b", **_caps(False, True, disabled=True)},
+        {"id": "claude-c", **_caps(False, False, disabled=True)},
         {"id": "claude-opus-4-8"},  # no capability tree -> heuristic
     ]})
     p = AnthropicProvider(api_key=_KEY, model="claude-a")
     models = await p.list_models()
-    assert models == ["claude-a", "claude-b", "claude-opus-4-8"]
-    modes = p.thinking_modes(models)
-    assert modes == {
-        "claude-a": THINKING_ADAPTIVE,
-        "claude-b": THINKING_EXTENDED,
-        "claude-opus-4-8": THINKING_ADAPTIVE,
+    assert models == ["claude-a", "claude-b", "claude-c", "claude-opus-4-8"]
+    assert p.thinking_caps(models) == {
+        # "disabled" rejected -> always on; "" leads the efforts
+        "claude-a": thinking_entry(
+            THINKING_ADAPTIVE, always_on=True, efforts=("", "low", "high", "max"),
+        ),
+        "claude-b": thinking_entry(THINKING_EXTENDED),
+        "claude-c": thinking_entry(THINKING_NONE),
+        "claude-opus-4-8": thinking_entry(THINKING_ADAPTIVE),
     }
 
 
@@ -187,7 +202,7 @@ async def test_stream_adaptive_shape_from_capability_fetch(install_fake_httpx):
     p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=True,
                           thinking_budget_tokens=_BUDGET)
     await _drain(p)
-    assert client.last_body["thinking"] == {"type": "adaptive"}
+    assert client.last_body["thinking"] == {"type": "adaptive", "display": "summarized"}
     assert client.last_body["max_tokens"] == anthropic_mod._MAX_TOKENS
     # second stream serves the mode from cache -- no extra GET
     await _drain(p)
@@ -218,9 +233,25 @@ async def test_stream_fetch_failure_uses_heuristic_uncached(install_fake_httpx):
     p = AnthropicProvider(api_key=_KEY, model="claude-opus-4-8",
                           thinking_enabled=True)
     await _drain(p)
-    assert client.last_body["thinking"] == {"type": "adaptive"}
+    assert client.last_body["thinking"] == {"type": "adaptive", "display": "summarized"}
     # fallback guesses must not be pinned
-    assert anthropic_mod._thinking_mode_cache == {}
+    assert anthropic_mod._thinking_caps_cache == {}
+
+
+@pytest.mark.parametrize("payload, status", [
+    ({"id": "claude-a", **_caps(True, False, disabled=True, efforts=("high",))}, 200),
+    ({"id": "claude-a", **_caps(True, False)}, 200),  # "disabled" not reported
+    ({}, 500),
+])
+@pytest.mark.asyncio
+async def test_stream_thinking_off_sends_no_thinking(install_fake_httpx, payload, status):
+    # Off is the model's default: nothing sent, effort included.
+    client = install_fake_httpx(payload, status=status)
+    p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=False,
+                          thinking_effort="high")
+    await _drain(p)
+    assert "thinking" not in client.last_body
+    assert "output_config" not in client.last_body
 
 
 @pytest.mark.asyncio
@@ -230,6 +261,58 @@ async def test_stream_thinking_off_skips_resolution(install_fake_httpx):
     await _drain(p)
     assert "thinking" not in client.last_body
     assert client.get_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_always_on_model_ignores_the_off_setting(install_fake_httpx):
+    client = install_fake_httpx({"id": "claude-a", **_caps(
+        True, False, disabled=False, efforts=("low", "high"),
+    )})
+    p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=False,
+                          thinking_effort="low")
+    await _drain(p)
+    assert client.last_body["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert client.last_body["output_config"] == {"effort": "low"}
+
+
+@pytest.mark.parametrize("effort, sent", [
+    ("high", {"effort": "high"}),
+    ("", None),      # the model's default
+    ("max", None),   # not a level this model takes
+])
+@pytest.mark.asyncio
+async def test_stream_effort_only_when_the_model_takes_it(install_fake_httpx, effort, sent):
+    client = install_fake_httpx({"id": "claude-a", **_caps(
+        True, False, disabled=True, efforts=("low", "high"),
+    )})
+    p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=True,
+                          thinking_effort=effort)
+    await _drain(p)
+    assert client.last_body.get("output_config") == sent
+
+
+@pytest.mark.asyncio
+async def test_stream_per_call_override_sends_nothing(install_fake_httpx):
+    client = install_fake_httpx({"id": "claude-a", **_caps(
+        True, False, disabled=True, efforts=("high",),
+    )})
+    p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=True,
+                          thinking_effort="high")
+    await _drain(p, thinking=False)
+    assert "thinking" not in client.last_body
+    assert "output_config" not in client.last_body
+
+
+@pytest.mark.asyncio
+async def test_stream_per_call_override_keeps_effort_when_always_on(install_fake_httpx):
+    client = install_fake_httpx({"id": "claude-a", **_caps(
+        True, False, disabled=False, efforts=("low", "high"),
+    )})
+    p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=False,
+                          thinking_effort="low")
+    await _drain(p, thinking=False)
+    assert "thinking" not in client.last_body
+    assert client.last_body.get("output_config") == {"effort": "low"}
 
 
 # ---------- /settings/ai/models thinking map --------------------------
@@ -243,8 +326,8 @@ class _StubProvider(LLMProvider):
     async def list_models(self) -> list[str]:
         return ["m1", "m2"]
 
-    def thinking_modes(self, models: list[str]) -> dict[str, str]:
-        return {m: THINKING_ADAPTIVE for m in models}
+    def thinking_caps(self, models: list[str]) -> dict[str, dict]:
+        return {m: thinking_entry(THINKING_ADAPTIVE, efforts=("", "low")) for m in models}
 
 
 def test_models_endpoint_includes_thinking_map(tmp_path):
@@ -257,5 +340,8 @@ def test_models_endpoint_includes_thinking_map(tmp_path):
         assert r.status_code == 200
         assert r.json() == {
             "models": ["m1", "m2"],
-            "thinking": {"m1": "adaptive", "m2": "adaptive"},
+            "thinking": {
+                m: {"mode": "adaptive", "always_on": False, "efforts": ["", "low"]}
+                for m in ("m1", "m2")
+            },
         }

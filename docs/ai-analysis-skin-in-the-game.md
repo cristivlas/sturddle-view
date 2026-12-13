@@ -105,7 +105,12 @@ that fires today must still fire, with the same shape:
   a model-written FEN. Off-board searches (play_out lines, test_aim,
   the verifier's `analyze` past its preview) would otherwise paint
   another position's move and eval on the live board. Infos with no
-  FEN (tournament feed) pass.
+  FEN (tournament feed) pass. While an AI turn runs (not while editing
+  or holding the board), the board follows instead: an info for another
+  position previews it, with that search's arrows and readout, and one
+  for the live position ends the preview. A finished tool call, a failed
+  one, and the turn's end (done, stopped or cancelled) restore the live
+  position.
 - `ai_opening_links`: opening names in prose stay linked; related_openings
   stays called in opening turns.
 - Tool panel rows, verdict badges (delegate holds/refuted), struck
@@ -277,6 +282,13 @@ or that one without those evals, gets a mate-in-one check, then searches
 of it and the best other move, each re-run SV_AI_LINE_CHECKS (default 2)
 full moves down its line. A blunder is left out of every search from the
 position for the turn and never recommended.
+
+Live (no recorded next move: docs/ai-analysis-spec.md §Live games), the
+check is one 2-line MultiPV search at `recommend_move`'s depth (the max
+for a quiet move): its best line against the move's own, no line checks.
+Deep enough, the engine sees what punishes a quiet move; shallow line
+checks don't. Its lines are cached per move, so the dominance check and
+the end-of-turn search reuse them.
 
 ## Open questions for review
 

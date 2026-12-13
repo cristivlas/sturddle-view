@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any, AsyncIterator
 
@@ -35,6 +36,9 @@ from ..config import PROVIDER_ANTHROPIC
 from ..env_utils import env_int
 from ._errors import extract_error_message
 from .base import (
+    THINKING_ADAPTIVE,
+    THINKING_EXTENDED,
+    THINKING_NONE,
     CONTROL_TIMEOUT_S,
     JSON_HEADERS,
     LLMProvider,
@@ -42,6 +46,7 @@ from .base import (
     ProviderChunk,
     ProviderUsage,
     ToolWireSpec,
+    thinking_entry,
 )
 from .transcript import Transcript
 
@@ -64,15 +69,28 @@ _ADAPTIVE_THINKING_MIN_MAJOR = 4
 _ADAPTIVE_THINKING_MIN_MINOR = 6
 
 # Thinking wire shapes, resolved from the Models API capability tree
-# (capabilities.thinking.types.{adaptive,enabled}.supported).
-THINKING_ADAPTIVE = "adaptive"   # {"type": "adaptive"}
-THINKING_EXTENDED = "extended"   # {"type": "enabled", "budget_tokens": N}
-THINKING_NONE = "none"           # model takes no thinking config -- omit
+# (capabilities.thinking.types.{adaptive,enabled}.supported):
+#   THINKING_ADAPTIVE  {"type": "adaptive"}
+#   THINKING_EXTENDED  {"type": "enabled", "budget_tokens": N}
+#   THINKING_NONE      model takes no thinking config -- omit
+# Off sends no thinking field -- the model's default.
+# output_config.effort levels, as capabilities.effort names them.
+_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
-# model id -> mode; capabilities are static per id so process-lifetime
+
+@dataclass(frozen=True, slots=True)
+class _ThinkingCaps:
+    mode: str
+    # capabilities.thinking.types.disabled.supported: False = thinking
+    # can't be turned off; None = not reported.
+    can_disable: bool | None = None
+    efforts: tuple[str, ...] = ()
+
+
+# model id -> caps; capabilities are static per id so process-lifetime
 # caching is safe. Seeded by list_models(), extended by stream();
 # fallback guesses are never cached.
-_thinking_mode_cache: dict[str, str] = {}
+_thinking_caps_cache: dict[str, _ThinkingCaps] = {}
 
 # Usage fields copied off the wire; names match ProviderUsage fields.
 _USAGE_KEYS = (
@@ -110,6 +128,24 @@ def _thinking_mode_from_capabilities(model_obj: dict) -> str | None:
     if (types.get("enabled") or {}).get("supported"):
         return THINKING_EXTENDED
     return THINKING_NONE
+
+
+def _thinking_caps_from_capabilities(model_obj: dict) -> _ThinkingCaps | None:
+    """A /v1/models item's thinking caps; None without a capability tree."""
+    mode = _thinking_mode_from_capabilities(model_obj)
+    if mode is None:
+        return None
+    caps = model_obj["capabilities"]
+    types = (caps.get("thinking") or {}).get("types") or {}
+    effort = caps.get("effort") or {}
+    return _ThinkingCaps(
+        mode=mode,
+        can_disable=(types.get("disabled") or {}).get("supported"),
+        efforts=tuple(
+            level for level in _EFFORT_LEVELS
+            if (effort.get(level) or {}).get("supported")
+        ),
+    )
 
 
 def _thinking_mode_fallback(model: str) -> str:
@@ -183,11 +219,14 @@ class AnthropicProvider(LLMProvider):
         *,
         thinking_enabled: bool = False,
         thinking_budget_tokens: int = 0,
+        thinking_effort: str = "",
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._thinking_enabled = thinking_enabled
         self._thinking_budget_tokens = thinking_budget_tokens
+        # "" = the model's default
+        self._thinking_effort = thinking_effort
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -207,18 +246,19 @@ class AnthropicProvider(LLMProvider):
             )
         return resp.json()
 
-    async def _resolve_thinking_mode(self) -> str:
-        """Thinking mode for the configured model, capability-driven.
+    async def _resolve_thinking_caps(self) -> _ThinkingCaps:
+        """Thinking caps for the configured model, capability-driven.
 
         Cache hit (seeded by list_models() or a prior call) is free;
         a miss fetches GET /v1/models/{id}. Fetch failure falls back to
         the name heuristic without caching it.
         """
-        cached = _thinking_mode_cache.get(self._model)
+        cached = _thinking_caps_cache.get(self._model)
         if cached is not None:
             return cached
+        fallback = _ThinkingCaps(_thinking_mode_fallback(self._model))
         try:
-            mode = _thinking_mode_from_capabilities(
+            caps = _thinking_caps_from_capabilities(
                 await self._get_json(f"{_MODELS_PATH}/{self._model}")
             )
         except Exception as e:
@@ -226,15 +266,16 @@ class AnthropicProvider(LLMProvider):
                 "%s: capability lookup failed for %s; using name heuristic: %s",
                 PROVIDER_ANTHROPIC, self._model, e,
             )
-            return _thinking_mode_fallback(self._model)
-        if mode is None:
-            return _thinking_mode_fallback(self._model)
-        _thinking_mode_cache[self._model] = mode
-        return mode
+            return fallback
+        if caps is None:
+            return fallback
+        _thinking_caps_cache[self._model] = caps
+        return caps
 
     def _thinking_param(self, mode: str) -> dict | None:
         if mode == THINKING_ADAPTIVE:
-            return {"type": "adaptive"}
+            # newer models default display to "omitted": empty thinking text
+            return {"type": "adaptive", "display": "summarized"}
         if mode == THINKING_EXTENDED:
             return {"type": "enabled", _BUDGET_TOKENS_KEY: self._thinking_budget_tokens}
         return None
@@ -244,8 +285,8 @@ class AnthropicProvider(LLMProvider):
 
         Requires the user's API key. Raises RuntimeError on
         auth / network failure so the API layer can surface a useful
-        error to the UI. Side effect: seeds the thinking-mode cache
-        from each item's capability tree for thinking_modes().
+        error to the UI. Side effect: seeds the thinking-caps cache
+        from each item's capability tree for thinking_caps().
         """
         self._require_api_key(self._api_key)
         body = await self._get_json(_MODELS_PATH)
@@ -255,21 +296,27 @@ class AnthropicProvider(LLMProvider):
             if not (isinstance(m, dict) and m.get("id")):
                 continue
             ids.append(m["id"])
-            mode = _thinking_mode_from_capabilities(m)
-            if mode is not None:
-                _thinking_mode_cache[m["id"]] = mode
+            caps = _thinking_caps_from_capabilities(m)
+            if caps is not None:
+                _thinking_caps_cache[m["id"]] = caps
         return sorted(set(ids))
 
-    def thinking_modes(self, models: list[str]) -> dict[str, str]:
-        """Per-model thinking mode for the Settings UI.
+    def thinking_caps(self, models: list[str]) -> dict[str, dict]:
+        """Per-model thinking controls for the Settings UI.
 
         Cache entries come from list_models(); ids the capability tree
         didn't cover resolve via the name heuristic.
         """
-        return {
-            m: _thinking_mode_cache.get(m) or _thinking_mode_fallback(m)
-            for m in models
-        }
+        out = {}
+        for m in models:
+            caps = _thinking_caps_cache.get(m) or _ThinkingCaps(_thinking_mode_fallback(m))
+            out[m] = thinking_entry(
+                caps.mode,
+                always_on=caps.can_disable is False,
+                # "" first: the model's own default level
+                efforts=("", *caps.efforts) if caps.efforts else (),
+            )
+        return out
 
     async def stream(
         self,
@@ -304,14 +351,22 @@ class AnthropicProvider(LLMProvider):
             # The coordinator's nudge covers a tool-free reply.
             body["tools"] = tools
         # `thinking=False` forces it off for this call (verifier sub-runs).
-        if thinking is not False and self._thinking_enabled:
-            param = self._thinking_param(await self._resolve_thinking_mode())
+        # Off with no effort saved has nothing to send, whatever the model.
+        if (thinking is not False and self._thinking_enabled) or self._thinking_effort:
+            caps = await self._resolve_thinking_caps()
+            # A model that can't turn thinking off thinks whatever the
+            # setting, so its effort applies either way, verifier included.
+            always_on = caps.can_disable is False
+            wanted = always_on or (thinking is not False and self._thinking_enabled)
+            param = self._thinking_param(caps.mode) if wanted and thinking is not False else None
             if param is not None:
                 body["thinking"] = param
                 # Anthropic requires max_tokens > budget_tokens; lift the
                 # cap so visible output isn't squeezed by reasoning.
                 if _BUDGET_TOKENS_KEY in param:
                     body["max_tokens"] = _MAX_TOKENS + self._thinking_budget_tokens
+            if wanted and self._thinking_effort in caps.efforts:
+                body["output_config"] = {"effort": self._thinking_effort}
 
         log.info(
             "%s stream: model=%s thinking=%s",

@@ -17,6 +17,7 @@ from ..config import (
     AI_MODEL_KEY,
     AI_PROVIDER_KEY,
     AI_THINKING_BUDGET_TOKENS_KEY,
+    AI_THINKING_EFFORT_KEY,
     AI_THINKING_ENABLED_KEY,
     AI_VERIFICATION_DEPTH_KEY,
     AI_VERIFIER_MAX_ROUNDS_KEY,
@@ -43,10 +44,15 @@ from ..config import (
     PLAYER_NAME_KEY,
     PLAY_EVAL_POV_KEY,
     PLAY_SHOW_EVAL_GRAPH_KEY,
+    PROVIDER_OLLAMA,
     RIBBON_SIDE_KEY,
     TC_INCREMENT_KEY,
     TC_INITIAL_KEY,
+    THINKING_BUDGET_TOKENS_KEY,
+    THINKING_EFFORT_KEY,
+    THINKING_ENABLED_KEY,
     VALID_AI_PROVIDERS,
+    VALID_AI_THINKING_EFFORTS,
     VALID_BOARD_STYLES,
     VALID_BOOK_ORDERS,
     VALID_EVAL_POVS,
@@ -106,6 +112,8 @@ def _serialize(s) -> dict:
     physical = psutil.cpu_count(logical=False) or logical
     # One keyring read per response.
     api_key_set = bool(s.ai_api_key)
+    # The current model's own thinking settings (see Settings.ai_thinking).
+    thinking = s.ai_model_thinking
     return {
         PGN_AUTOSAVE_KEY: s.pgn_autosave,
         PGN_DIR_KEY: str(s.pgn_dir) if s.pgn_dir else "",
@@ -136,8 +144,9 @@ def _serialize(s) -> dict:
         AI_BASE_URL_KEY: s.ai_base_url,
         _AI_API_KEY_SET_KEY: api_key_set,
         AI_API_KEY_KEY: _AI_KEY_MASK if api_key_set else "",
-        AI_THINKING_ENABLED_KEY: s.ai_thinking_enabled,
-        AI_THINKING_BUDGET_TOKENS_KEY: s.ai_thinking_budget_tokens,
+        AI_THINKING_ENABLED_KEY: thinking[THINKING_ENABLED_KEY],
+        AI_THINKING_BUDGET_TOKENS_KEY: thinking[THINKING_BUDGET_TOKENS_KEY],
+        AI_THINKING_EFFORT_KEY: thinking[THINKING_EFFORT_KEY],
         AI_MAX_TOOL_ROUNDS_KEY: s.ai_max_tool_rounds,
         AI_VERIFIER_MAX_ROUNDS_KEY: s.ai_verifier_max_rounds,
         AI_ANALYZE_MAX_DEPTH_KEY: s.ai_analyze_max_depth,
@@ -312,6 +321,27 @@ def _apply_ai_api_key(payload, s, request):
         s.ai_api_key = str(raw or "").strip()
 
 
+# The ai_thinking_* wire keys address the current provider + model's entry,
+# not a Settings attribute. They sit after ai_provider / ai_model in
+# _APPLIERS, so a payload switching model and setting thinking lands on the
+# new model.
+
+def _apply_ai_thinking_enabled(payload, s, request):
+    s.set_ai_model_thinking(THINKING_ENABLED_KEY, bool(payload[AI_THINKING_ENABLED_KEY]))
+
+
+def _apply_ai_thinking_budget(payload, s, request):
+    v = _parse_int(AI_THINKING_BUDGET_TOKENS_KEY, payload[AI_THINKING_BUDGET_TOKENS_KEY])
+    _check_min(AI_THINKING_BUDGET_TOKENS_KEY, v, _AI_THINKING_BUDGET_MIN)
+    s.set_ai_model_thinking(THINKING_BUDGET_TOKENS_KEY, v)
+
+
+def _apply_ai_thinking_effort(payload, s, request):
+    v = payload[AI_THINKING_EFFORT_KEY] or ""
+    _check_enum(AI_THINKING_EFFORT_KEY, v, VALID_AI_THINKING_EFFORTS)
+    s.set_ai_model_thinking(THINKING_EFFORT_KEY, v)
+
+
 def _apply_book_path(payload, s, request):
     # Reset the sequential cursor when the book changes -- a fresh book has
     # different lines, so the old offset is meaningless.
@@ -372,10 +402,9 @@ _APPLIERS = {
     AI_PROVIDER_KEY: _enum_field(AI_PROVIDER_KEY, VALID_AI_PROVIDERS),
     AI_MODEL_KEY: _str_field(AI_MODEL_KEY),
     AI_BASE_URL_KEY: _str_field(AI_BASE_URL_KEY),
-    AI_THINKING_ENABLED_KEY: _bool_field(AI_THINKING_ENABLED_KEY),
-    AI_THINKING_BUDGET_TOKENS_KEY: _int_field(
-        AI_THINKING_BUDGET_TOKENS_KEY, min_value=_AI_THINKING_BUDGET_MIN,
-    ),
+    AI_THINKING_ENABLED_KEY: _apply_ai_thinking_enabled,
+    AI_THINKING_BUDGET_TOKENS_KEY: _apply_ai_thinking_budget,
+    AI_THINKING_EFFORT_KEY: _apply_ai_thinking_effort,
     AI_MAX_TOOL_ROUNDS_KEY: _int_field(AI_MAX_TOOL_ROUNDS_KEY, min_value=_AI_ROUNDS_MIN),
     AI_VERIFIER_MAX_ROUNDS_KEY: _int_field(AI_VERIFIER_MAX_ROUNDS_KEY, min_value=_AI_ROUNDS_MIN),
     AI_ANALYZE_MAX_DEPTH_KEY: _int_field(AI_ANALYZE_MAX_DEPTH_KEY, min_value=_AI_DEPTH_MIN),
@@ -441,6 +470,14 @@ async def list_ai_models(request: Request) -> dict:
     free-text input + display the message.
     """
     factory = require_ai_provider_factory(request)
+    s = request.app.state.settings
+    # hosted lists are kept for the server's lifetime, per key (a restart
+    # picks up new models); Ollama is local and cheap: always asked
+    cacheable = (s.ai_provider or "").lower() != PROVIDER_OLLAMA
+    cache_key = (s.ai_provider, s.ai_api_key)
+    cache = _ai_models_cache(request)
+    if cacheable and cache_key in cache:
+        return cache[cache_key]
     try:
         provider = factory()
     except Exception as e:
@@ -454,7 +491,17 @@ async def list_ai_models(request: Request) -> dict:
         raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e)) from e
-    # model id -> "adaptive" | "extended" | "none"; {} for providers
-    # without distinct thinking wire shapes. Drives the budget-tokens
-    # field visibility in the Settings dialog.
-    return {"models": models, "thinking": provider.thinking_modes(models)}
+    # model id -> the thinking controls it takes (LLMProvider.thinking_caps);
+    # the Settings dialog offers only those.
+    result = {"models": models, "thinking": provider.thinking_caps(models)}
+    if cacheable:
+        cache[cache_key] = result
+    return result
+
+
+def _ai_models_cache(request: Request) -> dict:
+    """/ai/models results per (provider, key), on the app."""
+    state = request.app.state
+    if not hasattr(state, "ai_models_cache"):
+        state.ai_models_cache = {}
+    return state.ai_models_cache

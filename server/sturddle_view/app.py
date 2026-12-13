@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import socket
 from asyncio import proactor_events, trsock
@@ -55,6 +56,9 @@ from .config import (
     PROVIDER_OLLAMA,
     PROVIDER_OPENAI,
     ROOT_PATH,
+    THINKING_BUDGET_TOKENS_KEY,
+    THINKING_EFFORT_KEY,
+    THINKING_ENABLED_KEY,
     Settings,
 )
 from .engine_tmp import sweep_orphans
@@ -81,7 +85,9 @@ from .play.ai_analysis import (
     DELEGATE_TOOL_SPEC,
     make_delegate_tool,
 )
-from .play.engine_analysis import make_analysis_supervisor
+from .play.engine_analysis import (
+    analysis_overrides, global_engine_defaults, make_analysis_supervisor,
+)
 from .play.engine_supervisor import EngineSupervisor
 from .play.game_store import GameStore
 from .play.human_vs_engine import HumanVsEngine, live_hve
@@ -577,8 +583,8 @@ def create_app(
     return app
 
 
-# Hosted providers built from key + model + thinking toggle (Anthropic also
-# takes a thinking budget).
+# Hosted providers built from key + model + thinking toggle and effort
+# (Anthropic also takes a thinking budget).
 _HOSTED_PROVIDERS = {
     PROVIDER_GEMINI: GeminiProvider,
     PROVIDER_OPENAI: OpenAIProvider,
@@ -607,6 +613,19 @@ def _setup_ai(app: FastAPI) -> None:
 
     def _ai_settings_provider():
         return app.state.settings
+
+    def _ai_engine_scope() -> object:
+        s = app.state.settings
+        launch = resolve_analysis(app.state.engines, s)
+        try:
+            built = os.path.getmtime(launch.path) if launch.path else None
+        except OSError:
+            built = None
+        return repr((
+            launch.path, built, launch.args, sorted((launch.options or {}).items()),
+            sorted((launch.env or {}).items()),
+            sorted(analysis_overrides(s).items()), sorted(global_engine_defaults(s).items()),
+        ))
 
     def _ai_multipv_max() -> int | None:
         return resolve_analysis(app.state.engines, app.state.settings).multipv_max
@@ -651,6 +670,10 @@ def _setup_ai(app: FastAPI) -> None:
             hve.view_eval_at(ply), hve.view_eval_at(ply + PLIES_PER_MOVE),
         )
 
+    # No move recorded past the position: its future is unknown, whatever the mode.
+    def _ai_live_provider() -> bool:
+        return _ai_board_provider() is not None and _ai_game_provider() is None
+
     # Side-to-move Situation for recommend_move's repetition veto: the pick
     # under check is the mover's, whichever persona asked for it.
     def _ai_situation_provider():
@@ -660,7 +683,8 @@ def _setup_ai(app: FastAPI) -> None:
 
     # Shared across all engine-backed tools so a position searched once
     # this turn (analyze, top_moves, play_out, test_aim, recommend_move, the
-    # verifier) isn't re-searched. The coordinator clears it at turn start.
+    # verifier) isn't re-searched. A turn on the same position, with the same
+    # engine (_ai_engine_scope), keeps it; the coordinator clears it otherwise.
     ai_search_cache = SearchCache()
     # The narrator's play_out lines and first moves this turn: recommend_move
     # takes only a played-out move. The coordinator clears it at turn start.
@@ -752,6 +776,7 @@ def _setup_ai(app: FastAPI) -> None:
             play_out_record=ai_play_out_record,
             fallback_provider=_ai_fallback_provider,
             game_provider=_ai_game_provider,
+            live_provider=_ai_live_provider,
         ),
     )
     # play_out: the narrator plays its ideas out against the engine's
@@ -826,11 +851,13 @@ def _setup_ai(app: FastAPI) -> None:
     def _ai_provider_factory() -> LLMProvider:
         s = app.state.settings
         provider_name = (s.ai_provider or "").lower()
+        # The current model's own thinking settings.
+        thinking = s.ai_model_thinking
         if provider_name == PROVIDER_OLLAMA:
             return OllamaProvider(
                 base_url=(s.ai_base_url or _DEFAULT_OLLAMA_BASE_URL),
                 model=s.ai_model,
-                thinking_enabled=s.ai_thinking_enabled,
+                thinking_enabled=thinking[THINKING_ENABLED_KEY],
             )
         hosted = _HOSTED_PROVIDERS.get(provider_name)
         if hosted is not None:
@@ -842,7 +869,8 @@ def _setup_ai(app: FastAPI) -> None:
             return hosted(
                 api_key=s.ai_api_key,
                 model=s.ai_model,
-                thinking_enabled=s.ai_thinking_enabled,
+                thinking_enabled=thinking[THINKING_ENABLED_KEY],
+                thinking_effort=thinking[THINKING_EFFORT_KEY],
             )
         if provider_name == PROVIDER_ANTHROPIC:
             # Live SSE provider (stream() POSTs /v1/messages). Raises
@@ -851,8 +879,9 @@ def _setup_ai(app: FastAPI) -> None:
             return AnthropicProvider(
                 api_key=s.ai_api_key,
                 model=s.ai_model,
-                thinking_enabled=s.ai_thinking_enabled,
-                thinking_budget_tokens=s.ai_thinking_budget_tokens,
+                thinking_enabled=thinking[THINKING_ENABLED_KEY],
+                thinking_budget_tokens=thinking[THINKING_BUDGET_TOKENS_KEY],
+                thinking_effort=thinking[THINKING_EFFORT_KEY],
             )
         # Unknown / unset provider: canned stand-in so the pipeline
         # still flows end-to-end. Picked by tests that don't care which
@@ -877,6 +906,7 @@ def _setup_ai(app: FastAPI) -> None:
         book_provider=_ai_book_provider,
         play_out_record=ai_play_out_record,
         turn_prep=_ai_turn_prep,
+        cache_scope_provider=_ai_engine_scope,
     )
     # Register `delegate` last: it dispatches to the coordinator's verifier
     # sub-run, so the coordinator must exist first.

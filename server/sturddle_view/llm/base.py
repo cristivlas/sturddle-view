@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, AsyncIterator, Literal
+from typing import TYPE_CHECKING, Any, AsyncIterator, Literal, Sequence
 
 from ..env_utils import env_float
 
@@ -37,6 +37,33 @@ _DEFAULT_CONTROL_TIMEOUT_S = 10.0
 CONTROL_TIMEOUT_S = env_float("SV_AI_CONTROL_TIMEOUT_S", _DEFAULT_CONTROL_TIMEOUT_S)
 
 JSON_HEADERS = {"Content-Type": "application/json"}
+
+# Thinking controls a model takes (LLMProvider.thinking_caps).
+THINKING_ADAPTIVE = "adaptive"   # on/off; the model sizes its own thinking
+THINKING_EXTENDED = "extended"   # on/off + a token budget
+THINKING_TOGGLE = "toggle"       # plain on/off
+THINKING_NONE = "none"           # no thinking control
+
+
+def thinking_entry(
+    mode: str = THINKING_TOGGLE, *, always_on: bool = False, efforts: Sequence[str] = (),
+) -> dict:
+    """One model's entry in LLMProvider.thinking_caps().
+
+    `always_on`: thinking can't be turned off. `efforts`: effort levels on
+    offer, the default first ("" = the model's own default); empty = no
+    effort control.
+    """
+    return {"mode": mode, "always_on": always_on, "efforts": list(efforts)}
+
+
+# Reasoning effort levels OpenAI and Gemini both take; low is the default.
+REASONING_EFFORTS = ("low", "medium", "high")
+
+
+def reasoning_effort(effort: str) -> str:
+    """`effort` if it is one of REASONING_EFFORTS, else the default."""
+    return effort if effort in REASONING_EFFORTS else REASONING_EFFORTS[0]
 
 
 def with_system_message(system: str, messages: list[dict]) -> list[dict]:
@@ -210,12 +237,12 @@ class LLMProvider(ABC):
             f"{type(self).__name__}.list_models is not implemented"
         )
 
-    def thinking_modes(self, models: list[str]) -> dict[str, str]:
-        """Map model id -> thinking mode ("adaptive" | "extended" | "none").
+    def thinking_caps(self, models: list[str]) -> dict[str, dict]:
+        """Map model id -> its thinking controls (a `thinking_entry`).
 
-        Settings UI uses this to decide whether the budget-tokens field
-        applies. Default: empty -- only providers with distinct thinking
-        wire shapes (Anthropic) override. Call after list_models(), which
-        is what populates the underlying capability data.
+        The Settings UI offers only these; a model left out gets a plain
+        on/off toggle. Default: empty -- for providers that can't tell
+        models apart. Call after list_models(), which is what populates
+        the underlying capability data.
         """
         return {}

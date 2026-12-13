@@ -41,8 +41,8 @@ _DEFAULT_AI_MAX_RECOMMEND_FAILURES = 2
 # Settings field default and the tool-level clamp share one literal.
 # ANALYZE_MAX_DEPTH clamps any tool's per-call depth; VERIFICATION_DEPTH is
 # the end-of-turn recommend-verifier floor.
-_DEFAULT_AI_ANALYZE_MAX_DEPTH = 30
-_DEFAULT_AI_VERIFICATION_DEPTH = 25
+_DEFAULT_AI_ANALYZE_MAX_DEPTH = 32
+_DEFAULT_AI_VERIFICATION_DEPTH = 15
 
 # Default time control for new games (and the idle clock placeholder before
 # any game starts). The Settings field defaults and HumanVsEngine share these
@@ -190,6 +190,20 @@ AI_BASE_URL_KEY = "ai_base_url"
 AI_API_KEY_KEY = "ai_api_key"
 AI_THINKING_ENABLED_KEY = "ai_thinking_enabled"
 AI_THINKING_BUDGET_TOKENS_KEY = "ai_thinking_budget_tokens"
+AI_THINKING_EFFORT_KEY = "ai_thinking_effort"
+AI_THINKING_KEY = "ai_thinking"
+# Keys of one ai_thinking entry.
+THINKING_ENABLED_KEY = "enabled"
+THINKING_BUDGET_TOKENS_KEY = "budget_tokens"
+THINKING_EFFORT_KEY = "effort"
+# Entry fields with a global default, by the Settings attribute holding it.
+_GLOBAL_THINKING_ATTRS = {
+    THINKING_ENABLED_KEY: "ai_thinking_enabled",
+    THINKING_BUDGET_TOKENS_KEY: "ai_thinking_budget_tokens",
+}
+# Union over providers; "" = the provider's default. A provider ignores a
+# level its model doesn't take.
+VALID_AI_THINKING_EFFORTS = {"", "low", "medium", "high", "xhigh", "max"}
 AI_MAX_TOOL_ROUNDS_KEY = "ai_max_tool_rounds"
 AI_VERIFIER_MAX_ROUNDS_KEY = "ai_verifier_max_rounds"
 AI_ANALYZE_MAX_DEPTH_KEY = "ai_analyze_max_depth"
@@ -235,6 +249,7 @@ PERSISTED_FIELDS = (
     AI_BASE_URL_KEY,
     AI_THINKING_ENABLED_KEY,
     AI_THINKING_BUDGET_TOKENS_KEY,
+    AI_THINKING_KEY,
     AI_MAX_TOOL_ROUNDS_KEY,
     AI_VERIFIER_MAX_ROUNDS_KEY,
     AI_ANALYZE_MAX_DEPTH_KEY,
@@ -375,8 +390,14 @@ class Settings(BaseSettings):
     # the model to think before answering. Anthropic uses the `thinking`
     # body field; Ollama switches to the native /api/chat endpoint with
     # think=true. budget_tokens applies to Anthropic's enabled mode.
+    # These two are the defaults for a model with nothing saved in
+    # ai_thinking (they were the one global setting before it).
     ai_thinking_enabled: bool = False
     ai_thinking_budget_tokens: int = _DEFAULT_AI_THINKING_BUDGET_TOKENS
+    # Per-model thinking memory: provider -> model id -> {enabled,
+    # budget_tokens, effort}, each key present only once saved. Read and
+    # written through ai_model_thinking / set_ai_model_thinking.
+    ai_thinking: dict[str, dict[str, dict]] = Field(default_factory=dict)
     # Agent-loop round caps. Defaults mirror ai_analysis.MAX_TOOL_ROUNDS /
     # VERIFIER_MAX_ROUNDS; both bind to SV_AI_MAX_TOOL_ROUNDS /
     # SV_AI_VERIFIER_MAX_ROUNDS via the SV_ env prefix.
@@ -402,6 +423,30 @@ class Settings(BaseSettings):
     @ai_model.setter
     def ai_model(self, value: str) -> None:
         self.ai_models = {**self.ai_models, self.ai_provider: value}
+
+    @property
+    def ai_model_thinking(self) -> dict:
+        """Thinking settings of the current provider + model."""
+        saved = self.ai_thinking.get(self.ai_provider, {}).get(self.ai_model, {})
+        return {
+            THINKING_ENABLED_KEY: self.ai_thinking_enabled,
+            THINKING_BUDGET_TOKENS_KEY: self.ai_thinking_budget_tokens,
+            THINKING_EFFORT_KEY: "",
+            **saved,
+        }
+
+    def set_ai_model_thinking(self, key: str, value) -> None:
+        if not self.ai_model:
+            # no model yet: the default every model starts from
+            if key in _GLOBAL_THINKING_ATTRS:
+                setattr(self, _GLOBAL_THINKING_ATTRS[key], value)
+            return
+        models = self.ai_thinking.get(self.ai_provider, {})
+        entry = {**models.get(self.ai_model, {}), key: value}
+        self.ai_thinking = {
+            **self.ai_thinking,
+            self.ai_provider: {**models, self.ai_model: entry},
+        }
 
     # API keys live in the OS keyring (see key_store.py); never persisted
     # in the settings file. The property dispatches by current provider

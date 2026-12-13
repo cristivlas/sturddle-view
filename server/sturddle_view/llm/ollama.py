@@ -38,8 +38,11 @@ from .base import (
     Message,
     ProviderChunk,
     ProviderUsage,
+    THINKING_NONE,
+    THINKING_TOGGLE,
     TOOL_RESULT_BLOCK,
     ToolWireSpec,
+    thinking_entry,
     with_system_message,
 )
 from .harmony_strip import flush_harmony_carry, strip_harmony_text
@@ -218,6 +221,8 @@ class OllamaProvider(LLMProvider):
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._thinking_enabled = thinking_enabled
+        # Listed models whose capabilities lack thinking (list_models).
+        self._no_thinking: set[str] = set()
         # A reply leaked `</think>` with reasoning off: stop disabling it
         # for the rest of the turn (a provider lives one turn), not for the
         # process -- the model then reasons with no cap.
@@ -305,10 +310,18 @@ class OllamaProvider(LLMProvider):
         async def _capable(model_id: str) -> tuple[str, bool]:
             async with sem:
                 caps = await self._show_capabilities(client, model_id)
+            if caps is not None and _CAP_THINKING not in caps:
+                self._no_thinking.add(model_id)
             return model_id, caps is not None and _CAP_TOOLS in caps
 
         results = await asyncio.gather(*(_capable(i) for i in ids))
         return [mid for mid, ok in results if ok]
+
+    def thinking_caps(self, models: list[str]) -> dict[str, dict]:
+        return {
+            m: thinking_entry(THINKING_NONE if m in self._no_thinking else THINKING_TOGGLE)
+            for m in models
+        }
 
     async def _show_capabilities(
         self, client: httpx.AsyncClient, model_id: str,
