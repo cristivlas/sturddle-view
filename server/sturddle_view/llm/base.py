@@ -57,13 +57,14 @@ def thinking_entry(
     return {"mode": mode, "always_on": always_on, "efforts": list(efforts)}
 
 
-# Reasoning effort levels OpenAI and Gemini both take; low is the default.
-REASONING_EFFORTS = ("low", "medium", "high")
+# Reasoning effort levels OpenAI and Gemini both take; "" sends none, so
+# the model runs at its own default.
+REASONING_EFFORTS = ("", "low", "medium", "high")
 
 
 def reasoning_effort(effort: str) -> str:
-    """`effort` if it is one of REASONING_EFFORTS, else the default."""
-    return effort if effort in REASONING_EFFORTS else REASONING_EFFORTS[0]
+    """`effort` if it is one of REASONING_EFFORTS, else the model's default."""
+    return effort if effort in REASONING_EFFORTS else ""
 
 
 def with_system_message(system: str, messages: list[dict]) -> list[dict]:

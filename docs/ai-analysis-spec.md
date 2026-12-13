@@ -164,8 +164,8 @@ events forward to the UI (nested under the originating "Verifying line" row
 via `parent_tool_use_id`); its prose/thinking are suppressed. Thinking is
 forced off for the verifier (the engine does the reasoning; thinking only
 adds latency x fan-out and risks Ollama `<think>` leaking into the verdict).
-A model that can't turn thinking off (Anthropic's always-on models) still
-thinks there, at the saved effort.
+A model that can't turn thinking off (Anthropic's always-on models, Gemini
+2.5 Pro and 3+) still thinks there, at the saved effort.
 
 **Anti-hallucination.** Grounding is prompt-driven plus the tools the
 model can consult: `piece_at` settles a square, `report_line` replays a
@@ -536,10 +536,18 @@ minutes). Failed probes are not cached.
 - **Per-model thinking memory:** server stores `ai_thinking`, provider ->
   model id -> `{enabled, budget_tokens, effort}`; the `ai_thinking_*` wire
   fields read and write the current provider + model's entry. A model with
-  nothing saved reads the old global `ai_thinking_enabled` /
+  nothing saved starts with thinking off and the global
   `ai_thinking_budget_tokens`. `/settings/ai/models` reports each model's
   thinking controls (`mode`, `always_on`, `efforts`) and the Settings
-  dialog offers only those.
+  dialog offers only those. Effort "" (Default) sends no level: the
+  model's own default.
+- **Gemini thinking:** sent as `extra_body.google.thinking_config` with
+  `include_thoughts` (it can't ride with `reasoning_effort`): a
+  `thinking_level` on 3+ and `-latest` aliases, a `thinking_budget` on
+  2.x. Thoughts stream inline as `<thought>...</thought>` and are split
+  into thinking. Off sends `reasoning_effort: "none"` on 2.5 non-Pro;
+  2.5 Pro and 3+ can't turn thinking off. 3.x thinks but returns no
+  thought text over the compat surface.
 - All numeric tunables: named module constants, env-var override (SV_
   prefix), optional UI exposure
 

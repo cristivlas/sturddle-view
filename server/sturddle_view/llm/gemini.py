@@ -4,7 +4,7 @@ Gemini exposes an OpenAI-compatible chat-completions endpoint, so this
 provider reuses the shared wire layer in `openai_compat` (translation +
 SSE loop) just like Ollama. The differences are auth (a bearer API key
 rather than a local daemon), the base URL, and thinking via Gemini's
-`reasoning_effort` field on the compat surface.
+`extra_body.google.thinking_config` on the compat surface.
 
 Free-tier note: the free tier has tight per-minute / per-day request
 limits. The agent loop makes one HTTP round per tool round plus one per
@@ -16,6 +16,7 @@ failure.
 from __future__ import annotations
 
 import logging
+import re
 from http import HTTPStatus
 from typing import Any, AsyncIterator
 
@@ -68,14 +69,97 @@ _CHAT_GENERATION_METHOD = "generateContent"
 # Native model names carry this prefix ("models/gemini-2.5-flash").
 _NATIVE_MODEL_PREFIX = "models/"
 
-# Gemini's compat surface maps OpenAI's `reasoning_effort` enum onto a
-# thinking level or budget. These three are the efforts every model family
-# maps, the default first: "low" turns reasoning on without spending the
-# larger budgets that would dominate latency on the free tier.
-# budget_tokens is not honored by the compat surface, so the Settings
-# budget input stays Anthropic-only.
 # Native model field: whether the model supports thinking.
 _THINKING_FIELD = "thinking"
+
+# Thought summaries come back only when thinking_config asks for them
+# (include_thoughts), and thinking_config can't ride with reasoning_effort,
+# so the effort goes in it too: a thinking_level on Gemini 3+, a budget on
+# 2.x (the budgets reasoning_effort maps each level to).
+_THINKING_LEVEL_KEY = "thinking_level"
+_THINKING_BUDGET_KEY = "thinking_budget"
+_EFFORT_BUDGETS = {"low": 1024, "medium": 8192, "high": 24576}
+_FIRST_LEVEL_VERSION = 3.0
+# Only 2.5 models turn thinking off ("none"); 2.5 Pro and 3+ can't.
+_OFF_VERSION = 2.5
+_OFF_EFFORT = "none"
+# Turning thinking on needs a level where the default may be off (2.5 Flash-Lite).
+_ON_EFFORT = "low"
+_ALWAYS_ON_PREFIX = "gemini-2.5-pro"
+_VERSION_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-")
+# gemini-*-latest aliases track the newest family.
+_ALIAS_RE = re.compile(r"^gemini-.*-latest$")
+# Requested thoughts stream inline in the content, wrapped in these.
+_THOUGHT_OPEN = "<thought>"
+_THOUGHT_CLOSE = "</thought>"
+
+
+def _version(model: str) -> float | None:
+    """Gemini family version from the id; None for non-Gemini ids."""
+    m = _VERSION_RE.match(model)
+    if m:
+        return float(m.group(1))
+    return _FIRST_LEVEL_VERSION if _ALIAS_RE.match(model) else None
+
+
+def _always_thinks(model: str) -> bool:
+    v = _version(model)
+    return v is not None and (v >= _FIRST_LEVEL_VERSION or model.startswith(_ALWAYS_ON_PREFIX))
+
+
+def _turns_off(model: str) -> bool:
+    return _version(model) == _OFF_VERSION and not _always_thinks(model)
+
+
+def _effort_config(model: str, effort: str) -> dict:
+    """thinking_config's effort part; empty for the model's default."""
+    v = _version(model)
+    if v is None or not effort:
+        return {}
+    if v >= _FIRST_LEVEL_VERSION:
+        return {_THINKING_LEVEL_KEY: effort}
+    return {_THINKING_BUDGET_KEY: _EFFORT_BUDGETS[effort]}
+
+
+def _held_prefix(buf: str, tag: str) -> int:
+    """Length of the longest suffix of `buf` that starts `tag`."""
+    for n in range(min(len(buf), len(tag) - 1), 0, -1):
+        if tag.startswith(buf[-n:]):
+            return n
+    return 0
+
+
+async def _split_thoughts(inner: AsyncIterator[ProviderChunk]) -> AsyncIterator[ProviderChunk]:
+    """Turn <thought>...</thought> spans of the text into thinking chunks."""
+    buf = ""
+    in_thought = False
+
+    def piece(text: str) -> ProviderChunk:
+        return ProviderChunk(kind="thinking" if in_thought else "text", text=text)
+
+    async for chunk in inner:
+        if chunk.kind != "text":
+            if buf:
+                yield piece(buf)
+                buf = ""
+            yield chunk
+            continue
+        buf += chunk.text
+        while True:
+            tag = _THOUGHT_CLOSE if in_thought else _THOUGHT_OPEN
+            i = buf.find(tag)
+            if i < 0:
+                break
+            if i:
+                yield piece(buf[:i])
+            buf = buf[i + len(tag):]
+            in_thought = not in_thought
+        hold = _held_prefix(buf, tag)
+        if len(buf) > hold:
+            yield piece(buf[:len(buf) - hold])
+            buf = buf[len(buf) - hold:]
+    if buf:
+        yield piece(buf)
 
 
 class GeminiProvider(LLMProvider):
@@ -154,7 +238,11 @@ class GeminiProvider(LLMProvider):
     def thinking_caps(self, models: list[str]) -> dict[str, dict]:
         return {
             m: thinking_entry(THINKING_NONE) if m in self._no_thinking
-            else thinking_entry(efforts=REASONING_EFFORTS)
+            else thinking_entry(
+                always_on=_always_thinks(m),
+                # an unknown family: no effort to map
+                efforts=REASONING_EFFORTS if _version(m) is not None else (),
+            )
             for m in models
         }
 
@@ -189,9 +277,21 @@ class GeminiProvider(LLMProvider):
                 body["tool_choice"] = "required"
         # `thinking=False` forces it off for this call (verifier sub-runs),
         # and so does a forced tool call (forcing is unverified with
-        # reasoning on); otherwise honor the provider default.
-        if thinking is not False and self._thinking_enabled and not forced:
-            body[REASONING_EFFORT_KEY] = self._thinking_effort
+        # reasoning on); a model that always thinks then keeps only its
+        # effort, without the thoughts.
+        always = _always_thinks(self._model)
+        shows = thinking is not False and not forced and (self._thinking_enabled or always)
+        effort = self._thinking_effort
+        if shows and not effort and _turns_off(self._model):
+            effort = _ON_EFFORT
+        config = _effort_config(self._model, effort) if shows or always else {}
+        if shows:
+            config["include_thoughts"] = True
+        if config:
+            body["extra_body"] = {"google": {"thinking_config": config}}
+        elif _turns_off(self._model):
+            # off has to be asked for: 2.5 Flash thinks by default
+            body[REASONING_EFFORT_KEY] = _OFF_EFFORT
 
         inner = stream_openai_compat(
             self,
@@ -205,6 +305,8 @@ class GeminiProvider(LLMProvider):
         # Reuse the same inline-tool-call recovery as Ollama: free-tier
         # flash models occasionally emit tool calls as prose. Inert when
         # the model behaves.
+        if shows:
+            inner = _split_thoughts(inner)
         tool_names, tool_schemas = inline_recovery_args(tools)
         return recover_inline_tool_calls(
             inner, tool_names=tool_names, tool_schemas=tool_schemas,
