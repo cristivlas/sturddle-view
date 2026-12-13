@@ -1,3 +1,4 @@
+import { enforceOneOpen, sectionDisclosure } from "./accordion.js";
 import { AI_THINKING_MODE_CLASS, apiErrorDetail, SETTINGS_PATH, SETTINGS_PUT_DEBOUNCE_MS, SETTINGS_TAB_ANALYSIS, shakeField, toast } from "./dialogs.js";
 
 // AI/analysis wire field-name constants + provider list. Mirror of the
@@ -27,8 +28,14 @@ const AI_MAX_TOOL_ROUNDS_KEY = "ai_max_tool_rounds";
 const AI_VERIFIER_MAX_ROUNDS_KEY = "ai_verifier_max_rounds";
 const AI_ANALYZE_MAX_DEPTH_KEY = "ai_analyze_max_depth";
 const AI_VERIFICATION_DEPTH_KEY = "ai_verification_depth";
+const AI_MAX_IDEAS_KEY = "ai_max_ideas";
+const AI_PLAY_OUT_MAX_MOVES_KEY = "ai_play_out_max_moves";
+const AI_PLAY_OUT_MARGIN_KEY = "ai_play_out_margin";
+const AI_PLAY_OUT_DEPTH_KEY = "ai_play_out_depth";
 const AI_ROUNDS_MIN = 1;
 const AI_DEPTH_MIN = 1;
+const AI_IDEAS_MIN = 1;
+const AI_PLAY_OUT_MARGIN_MIN = 0;
 const ANALYSIS_ENGINE_KEY = "analysis_engine_id";
 const ANALYSIS_MULTIPV_KEY = "analysis_multipv";
 const ANALYSIS_LINES_MIN = 1;
@@ -409,31 +416,50 @@ function buildAiThinkingRow({ initial, putSettings, getCaps }) {
   return { divider, row, mode, budget, effort, sync, load };
 }
 
-// Numeric agent-loop caps: round budgets (rounds row) + search-depth caps
-// (depth row). Fully self-contained -- no forward refs. Returns both rows
-// and the four inputs (for the lockout set).
+// Numeric agent-loop caps, two per row, in an accordion of same-height
+// sections (one always open), so switching never moves the dialog: search
+// limits (rounds, depths) and the play_out caps (ideas, moves per idea,
+// fail margin, depth). Returns the area and its inputs (for the lockout set).
+const AI_CAPS_GROUP = "ai-caps";
+const AI_CAP_SECTIONS = [
+  ["Search limits", [
+    [[AI_MAX_TOOL_ROUNDS_KEY, "Max rounds", AI_ROUNDS_MIN],
+     [AI_VERIFIER_MAX_ROUNDS_KEY, "Max subagent rounds", AI_ROUNDS_MIN]],
+    [[AI_ANALYZE_MAX_DEPTH_KEY, "Max search depth", AI_DEPTH_MIN],
+     [AI_VERIFICATION_DEPTH_KEY, "Min verify depth", AI_DEPTH_MIN]],
+  ]],
+  ["Ideas", [
+    [[AI_MAX_IDEAS_KEY, "Ideas per turn", AI_IDEAS_MIN],
+     [AI_PLAY_OUT_MAX_MOVES_KEY, "Moves per idea", AI_IDEAS_MIN]],
+    [[AI_PLAY_OUT_MARGIN_KEY, "Fail margin (cp)", AI_PLAY_OUT_MARGIN_MIN],
+     [AI_PLAY_OUT_DEPTH_KEY, "Search depth", AI_DEPTH_MIN]],
+  ]],
+];
+
 function buildAiCapRows({ initial, debounce, putSettings }) {
   const deps = { initial, debounce, putSettings };
-  const roundsRow = document.createElement("div");
-  roundsRow.className = "settings-row ai-row ai-rounds-row";
-  const maxToolRounds = makeIntInput(deps, AI_MAX_TOOL_ROUNDS_KEY, "Max rounds", { min: AI_ROUNDS_MIN });
-  maxToolRounds.className = "ai-max-tool-rounds";
-  const verifierMaxRounds = makeIntInput(deps, AI_VERIFIER_MAX_ROUNDS_KEY, "Max subagent rounds", { min: AI_ROUNDS_MIN });
-  verifierMaxRounds.className = "ai-verifier-max-rounds";
-  roundsRow.append(maxToolRounds, verifierMaxRounds);
-
-  const depthRow = document.createElement("div");
-  depthRow.className = "settings-row ai-row ai-depth-row";
-  const analyzeMaxDepth = makeIntInput(deps, AI_ANALYZE_MAX_DEPTH_KEY, "Max search depth", { min: AI_DEPTH_MIN });
-  analyzeMaxDepth.className = "ai-analyze-max-depth";
-  const verificationDepth = makeIntInput(deps, AI_VERIFICATION_DEPTH_KEY, "Min verify depth", { min: AI_DEPTH_MIN });
-  verificationDepth.className = "ai-verification-depth";
-  depthRow.append(analyzeMaxDepth, verificationDepth);
-
-  return {
-    roundsRow, depthRow,
-    inputs: [maxToolRounds, verifierMaxRounds, analyzeMaxDepth, verificationDepth],
-  };
+  const inputs = [];
+  const area = document.createElement("div");
+  area.className = "settings-row ai-row ai-caps";
+  const sections = AI_CAP_SECTIONS.map(([summary, rows]) => {
+    const body = document.createElement("div");
+    body.className = "ai-caps-body";
+    for (const pair of rows) {
+      const row = document.createElement("div");
+      row.className = "ai-caps-row";
+      for (const [key, label, min] of pair) {
+        const input = makeIntInput(deps, key, label, { min });
+        input.className = "ai-cap-input";
+        inputs.push(input);
+        row.append(input);
+      }
+      body.append(row);
+    }
+    return sectionDisclosure(AI_CAPS_GROUP, summary, body);
+  });
+  area.append(...sections);
+  enforceOneOpen(sections);
+  return { area, inputs };
 }
 
 // Builds the Analysis settings tab. Returns { tab, panel } for insertion
@@ -661,8 +687,7 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
     ["base-url",         { row: aiUrl.row,             inputs: [aiUrl.input] }],
     ["thinking",         { row: aiThinking.row,        inputs: [aiThinking.mode, aiThinking.budget, aiThinking.effort] }],
     ["thinking-divider", { row: aiThinking.divider,    inputs: [] }],
-    ["rounds",           { row: aiCaps.roundsRow,      inputs: [aiCaps.inputs[0], aiCaps.inputs[1]] }],
-    ["depth",            { row: aiCaps.depthRow,       inputs: [aiCaps.inputs[2], aiCaps.inputs[3]] }],
+    ["caps",             { row: aiCaps.area,           inputs: aiCaps.inputs }],
   ]);
 
   // LLM-only rows greyed out when provider is "Engine only". The model row

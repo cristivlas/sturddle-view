@@ -1416,7 +1416,9 @@ class AIAnalysisCoordinator:
         game is in; prose naming it is linked to its line.
         """
         active = provider or self._provider
-        system_prompt = assemble_system_prompt(mode, tools=self._registry.specs())
+        system_prompt = self._registry.render(
+            assemble_system_prompt(mode, tools=self._registry.specs())
+        )
         opening_user_content = user_message if user_message is not None else ""
         async with self._turn_lock(game_id):
             self._task = asyncio.current_task()
@@ -2500,8 +2502,8 @@ class AIAnalysisCoordinator:
         if self._verifier_registry is None:
             return VerifierResult("")
         provider = self._active_provider or self._provider
-        system_prompt = assemble_system_prompt(
-            _VERIFIER_MODE, tools=self._verifier_registry.specs()
+        system_prompt = self._verifier_registry.render(
+            assemble_system_prompt(_VERIFIER_MODE, tools=self._verifier_registry.specs())
         )
         tool_schemas = self._verifier_registry.schemas() or None
         # Ground the verifier in the same position the narrator sees;
