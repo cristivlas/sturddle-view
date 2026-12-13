@@ -1506,7 +1506,10 @@ _REPLACED_NOTE = (
 )
 _WEAKER_NOTE = "A stronger move exists; present {san} as the practical choice."
 _BLUNDER_NOTE = "{orig} is a blunder; {san} is the recommended move."
-_STRONGER_NOTE = "{orig} falls short of {san}; {san} is the recommended move."
+_STRONGER_NOTE = (
+    "{orig} falls short of {san}; {san} is the recommended move, checked at "
+    "full depth and final. Its line, in `line`, is yours to cite."
+)
 # Public: an accepted recommend_move whose move isn't the one submitted --
 # the coordinator's red-team hold skips it.
 REPLACED_KEY = "replaced"
@@ -2043,6 +2046,7 @@ def make_recommend_move_tool(
         )
         notes: list[str] = []
         model_pick = parsed
+        swap_line: str | None = None
         if play_out_record is not None and not play_out_record.played_out(parsed):
             best = play_out_record.best_first_move() if fallback else None
             if best is None:
@@ -2131,10 +2135,17 @@ def make_recommend_move_tool(
                     and not repeats_ahead(board.san(rival))
                     and _is_dominated(parsed, best_info, cand_info, board.turn, 0)
                 ):
-                    # nothing deeper to search: the stronger move is the pick
+                    # nothing deeper to search: the stronger move is the pick,
+                    # its line handed over as if played out
                     notes.append(_STRONGER_NOTE.format(orig=san, san=board.san(rival)))
                     parsed, san = rival, board.san(rival)
                     searched = (best_info, best_info)
+                    pv = best_info.get(_PV_KEY) or [rival]
+                    swap_line = _numbered_san(board, pv[:PLIES_PER_MOVE * PLAY_OUT_MAX_MOVES])
+                    if play_out_record is not None:
+                        play_out_record.note_first_move(
+                            rival, _mover_cp(best_info.get(_SCORE_KEY), board.turn),
+                        )
         except _SearchError as err:
             return tool_error(err.kind, err.detail)
         if searched is None:
@@ -2159,6 +2170,8 @@ def make_recommend_move_tool(
             result_common[_NOTE_KEY] = " ".join(notes)
         if parsed != model_pick:
             result_common[REPLACED_KEY] = True
+        if swap_line is not None:
+            result_common[LINE_KEY] = swap_line
         return accepted(board, parsed, **result_common)
 
     return recommend_move

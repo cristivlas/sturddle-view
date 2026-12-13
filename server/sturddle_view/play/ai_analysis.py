@@ -814,6 +814,8 @@ def _is_accepted_recommend(output) -> bool:
 # one. A delegate's withheld "holds" still carries its refutation.
 _REPLAYED_LINE_KEYS = {
     PLAY_OUT_TOOL_NAME: LINE_KEY,
+    # a move recommend_move put in place of the model's comes with its line
+    RECOMMEND_MOVE_TOOL_NAME: LINE_KEY,
     TEST_AIM_TOOL_NAME: LINE_KEY,
     _DELEGATE_TOOL_NAME: _REFUTATION_KEY,
 }
@@ -2002,8 +2004,9 @@ class AIAnalysisCoordinator:
                 # is as redundant as success) -- and always the raw
                 # result: the red-team hold below is per-call policy.
                 st.last_call = (key, tool_output)
-        # Hold the first un-red-teamed accept (one-shot; book move, fallback
-        # and a move recommend_move put in place of the model's exempt) BEFORE any event/transcript sees the output, so
+        # Hold the first un-red-teamed accept (one-shot; book move, fallback,
+        # a move recommend_move put in place of the model's, and one already
+        # accepted exempt) BEFORE any event/transcript sees the output, so
         # the UI, the transcript, and the model all read the same result.
         if (
             config.track_recommend
@@ -2015,7 +2018,7 @@ class AIAnalysisCoordinator:
             and not st.red_team_nudge_sent
             and _is_accepted_recommend(tool_output)
             and not tool_output.get(REPLACED_KEY)
-            and tool_output["uci"] != config.book_move_uci
+            and tool_output["uci"] not in (config.book_move_uci, st.recommended_uci)
         ):
             st.red_team_nudge_sent = True
             tool_output = {
