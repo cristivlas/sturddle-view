@@ -516,6 +516,13 @@ minutes). Failed probes are not cached.
   dialog restores the previously-selected model for the new provider
   (or empty when never set). Adding a new provider does not bump the
   persistence schema -- the dict gains a key at runtime.
+- **Per-model thinking memory:** server stores `ai_thinking`, provider ->
+  model id -> `{enabled, budget_tokens, effort}`; the `ai_thinking_*` wire
+  fields read and write the current provider + model's entry. A model with
+  nothing saved reads the old global `ai_thinking_enabled` /
+  `ai_thinking_budget_tokens`. `/settings/ai/models` reports each model's
+  thinking controls (`mode`, `always_on`, `efforts`) and the Settings
+  dialog offers only those.
 - All numeric tunables: named module constants, env-var override (SV_
   prefix), optional UI exposure
 

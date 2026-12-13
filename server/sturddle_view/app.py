@@ -56,6 +56,9 @@ from .config import (
     PROVIDER_OLLAMA,
     PROVIDER_OPENAI,
     ROOT_PATH,
+    THINKING_BUDGET_TOKENS_KEY,
+    THINKING_EFFORT_KEY,
+    THINKING_ENABLED_KEY,
     Settings,
 )
 from .engine_tmp import sweep_orphans
@@ -580,8 +583,8 @@ def create_app(
     return app
 
 
-# Hosted providers built from key + model + thinking toggle (Anthropic also
-# takes a thinking budget).
+# Hosted providers built from key + model + thinking toggle and effort
+# (Anthropic also takes a thinking budget).
 _HOSTED_PROVIDERS = {
     PROVIDER_GEMINI: GeminiProvider,
     PROVIDER_OPENAI: OpenAIProvider,
@@ -848,11 +851,13 @@ def _setup_ai(app: FastAPI) -> None:
     def _ai_provider_factory() -> LLMProvider:
         s = app.state.settings
         provider_name = (s.ai_provider or "").lower()
+        # The current model's own thinking settings.
+        thinking = s.ai_model_thinking
         if provider_name == PROVIDER_OLLAMA:
             return OllamaProvider(
                 base_url=(s.ai_base_url or _DEFAULT_OLLAMA_BASE_URL),
                 model=s.ai_model,
-                thinking_enabled=s.ai_thinking_enabled,
+                thinking_enabled=thinking[THINKING_ENABLED_KEY],
             )
         hosted = _HOSTED_PROVIDERS.get(provider_name)
         if hosted is not None:
@@ -864,7 +869,8 @@ def _setup_ai(app: FastAPI) -> None:
             return hosted(
                 api_key=s.ai_api_key,
                 model=s.ai_model,
-                thinking_enabled=s.ai_thinking_enabled,
+                thinking_enabled=thinking[THINKING_ENABLED_KEY],
+                thinking_effort=thinking[THINKING_EFFORT_KEY],
             )
         if provider_name == PROVIDER_ANTHROPIC:
             # Live SSE provider (stream() POSTs /v1/messages). Raises
@@ -873,8 +879,9 @@ def _setup_ai(app: FastAPI) -> None:
             return AnthropicProvider(
                 api_key=s.ai_api_key,
                 model=s.ai_model,
-                thinking_enabled=s.ai_thinking_enabled,
-                thinking_budget_tokens=s.ai_thinking_budget_tokens,
+                thinking_enabled=thinking[THINKING_ENABLED_KEY],
+                thinking_budget_tokens=thinking[THINKING_BUDGET_TOKENS_KEY],
+                thinking_effort=thinking[THINKING_EFFORT_KEY],
             )
         # Unknown / unset provider: canned stand-in so the pipeline
         # still flows end-to-end. Picked by tests that don't care which

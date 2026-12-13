@@ -261,7 +261,7 @@ export async function openSettingsDialog({
         tab: analysisTab, panel: analysisPanel, mount: mountAnalysis, setEngines: setAnalysisEngines,
       } = buildAnalysisTab({
         api, initial, dialog, engineList, activeEngineId,
-        putSettings, putSettingsDebounced, debounce,
+        putSettings, debounce,
       });
       // Defer the model row (and its /models fetch) to first activation so
       // opening Settings on another tab issues no provider call.

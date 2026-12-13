@@ -295,6 +295,18 @@ async def test_thinking_enabled_sets_reasoning_effort(monkeypatch):
     assert cls.last_body["reasoning_effort"] == "low"
 
 
+@pytest.mark.parametrize("effort, sent", [
+    ("medium", "medium"),
+    ("xhigh", "low"),  # not a level offered here: the default
+])
+@pytest.mark.asyncio
+async def test_thinking_effort_setting_reaches_the_wire(monkeypatch, effort, sent):
+    cls = _install_stream(monkeypatch)
+    p = GeminiProvider(api_key="k", model="m", thinking_enabled=True, thinking_effort=effort)
+    await _drain(p)
+    assert cls.last_body["reasoning_effort"] == sent
+
+
 @pytest.mark.asyncio
 async def test_thinking_false_override_forces_off(monkeypatch):
     # Verifier sub-runs pass thinking=False to suppress reasoning even
