@@ -85,6 +85,11 @@ Round body, in order:
    -- the model can read the structured error and recover. Exception:
    a full context window (`ContextFull`, e.g. in a verifier sub-run)
    ends the turn with that error.
+5. A round cut at its output-token cap (`truncated`, Anthropic) with no
+   tool call and no prose correction is nudged to act ("think less, act
+   now"); a second such round in a row falls back to the best played-out
+   move, as when rounds run out (when a pick is pending and something was
+   played out); otherwise the round exits as usual.
 
 The loop terminates on: clean exit (no tool_use),
 `MAX_TOOL_ROUNDS` reached (`done.round_cap=true`), provider error,
@@ -151,8 +156,8 @@ line (`refutation`) for the narrator to narrate.
 prior delegate verdict is held once (`error=red_team_first`) and the
 model is asked to red-team the move first; a stalled model still gets
 its pick on the next attempt. Not held: a move `recommend_move`
-switched in itself (`replaced`), the book move, and a re-accept of the
-turn's recommended move. A refutation no `test_aim` backed counts
+switched in itself (`replaced`) or settled as final (`final`), the book
+move, and a re-accept of the turn's recommended move. A refutation no `test_aim` backed counts
 as a verdict (the withheld envelope carries `move_survived`): the aim
 survived the adversarial check. Enforced in the loop, both personas, only
 when `delegate` is registered. This supersedes the earlier
@@ -254,12 +259,30 @@ verifier search).
 or a viewed game at its last ply) is live: what follows is unknown.
 There `recommend_move` searches at `SV_AI_ANALYZE_MAX_DEPTH` when the
 model gives no depth or the move is quiet (no capture, check or
-promotion); a lower depth stands only for a forcing move. The blunder
-check and the dominance check share one 2-line MultiPV search (the move
-searched alone only when it isn't in the lines). At max depth a stronger
-move beats the pick at any margin and becomes the recommendation
-(`replaced`, unless it repeats while ahead), its line returned for the
-model to cite as if played out.
+promotion) or a sacrifice (it gives material up on its square: what it
+is for shows late); a lower depth stands only for a forcing move. The
+blunder check and the dominance check share one 2-line MultiPV search
+(the move searched alone only when it isn't in the lines). At max depth
+a stronger move beats the pick at any margin and becomes the
+recommendation (`replaced`, unless it repeats while ahead), its line
+returned for the model to cite as if played out. Final picks (`final`)
+end the turn's tool use: further calls are refused and the model
+explains.
+
+*Early stop.* A search of every move from the live position stops once
+one move is clearly best: ahead of the second line by `SV_AI_SETTLE_GAP`
+in winning chances, for `SV_AI_SETTLE_STABLE` depths in a row, from
+`SV_AI_SETTLE_DEPTH_MARGIN` plies short of the max depth. The position
+is then settled: `recommend_move` takes the settled move as final, the
+model's or in its place, with no gate or further search, and `analyze`
+says so. When the recommended move already has a deeper, stable search
+of its own, the 2-line check stops once every other move trails it by
+the gap (its depth measured from the check's). At max depth the search
+of a move alone stops once it trails the best other move by a blunder
+for the same number of depths (not for a sacrifice, nor a move whose
+searches disagreed). Two same-depth searches of one move that disagree
+by the gap mark it unstable: its next search goes
+`SV_AI_UNSTABLE_EXTRA_DEPTH` plies deeper, and it can't settle a pick.
 
 **Out of rounds.** `SV_AI_FALLBACK_ROUNDS_LEFT` rounds before the cap, a
 narrator with no pick but a played-out move is told to recommend now; from
@@ -304,7 +327,9 @@ engine's own pick.
   Capped at `SV_AI_REPORT_LINE_MAX_PLIES`. SHIPPED.
 - `play_out(idea, move)` - one step of an idea against the engine's best
   reply; one line per idea label; a step dropping the mover's eval past
-  `SV_AI_PLAY_OUT_MARGIN` fails and is not kept. Steps of different ideas
+  `SV_AI_PLAY_OUT_MARGIN` fails and is not kept, except a sacrifice and
+  the forcing moves after it (searched deeper, kept with a note; never a
+  step into mate). Steps of different ideas
   share a round; a second step of one idea in a round is refused
   (`one_step_per_idea`). Narrator-only. SHIPPED.
 - `test_aim(reply)` - the verifier's attack on the delegated aim: reply
@@ -453,6 +478,14 @@ Four supported providers, all pluggable behind a common abstraction:
 - OpenAI (Responses API SSE, stateless; each round's output replayed via
   `provider_output`, below; Bearer key from platform.openai.com -- billed
   separately from a ChatGPT subscription)
+
+Anthropic's adaptive thinking shares `max_tokens` with the answer, so a
+model that thinks adaptively gets `SV_AI_THINKING_MAX_TOKENS`. Its
+signed thinking blocks go back verbatim on tool rounds (kept with the
+round's raw text and calls in `provider_output`), with
+`block_binding.prefix_mismatch_behavior: "drop_block"` under the
+`thinking-binding-controls-2026-08-01` beta, so a block whose history
+changed is dropped instead of failing the request.
 
 Common interface modeled on a `generate_thinking_stream_with_tools()`
 shape: streaming response, tool-use loop, tool_result blocks fed back as

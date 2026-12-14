@@ -97,7 +97,18 @@ def tools_anthropic_to_responses(tools: list[ToolWireSpec]) -> list[dict]:
     ]
 
 
-def _replayed_output(message: Message) -> list[dict]:
+def _output_items(message: Message) -> list[dict] | None:
+    """The round's stored Responses output items; None when there are none
+    (or another provider stored its own shape)."""
+    raw = message.get(PROVIDER_OUTPUT_KEY)
+    try:
+        items = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+    return items if isinstance(items, list) else None
+
+
+def _replayed_output(message: Message, items: list[dict]) -> list[dict]:
     """The round's own output items, in order. Function calls the
     coordinator didn't keep (it ends a round at the first call that can't
     share it) are left out: they have no result to pair with. So is the
@@ -109,7 +120,7 @@ def _replayed_output(message: Message) -> list[dict]:
     }
     out: list[dict] = []
     reasoning: list[dict] = []
-    for item in json.loads(message[PROVIDER_OUTPUT_KEY]):
+    for item in items:
         if item.get("type") == _ITEM_REASONING:
             reasoning.append(item)
             continue
@@ -128,8 +139,9 @@ def messages_anthropic_to_responses(messages: list[Message]) -> list[dict]:
     out: list[dict] = []
     for m in messages:
         role, content = m.get("role"), m.get("content")
-        if m.get(PROVIDER_OUTPUT_KEY):
-            out.extend(_replayed_output(m))
+        items = _output_items(m)
+        if items is not None:
+            out.extend(_replayed_output(m, items))
             continue
         if not isinstance(content, list):
             out.append({"role": role, "content": content})

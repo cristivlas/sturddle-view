@@ -101,14 +101,15 @@ async def test_aim_never_legal_is_refuted(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_aim_that_falls_short_of_the_line_is_refuted(monkeypatch):
+async def test_aim_that_falls_short_of_the_line_is_weaker_not_refuted(monkeypatch):
     # The line is level; d4's best attempt trails it by one cp too many.
     shortfall = tools_engine.PLAY_OUT_MARGIN_CP + 1
     script = _script()
     script[(epd_after("e4", "e5"), "d2d4")] = (-shortfall, ["d2d4"])
     script[(epd_after("e4", "e5", "Nf3", "Nc6"), "d2d4")] = (-shortfall - 5, ["d2d4"])
     out = await _reply(_tool(monkeypatch, script=script), "e5")
-    assert out["refuted"] is True
+    assert out["refuted"] is False
+    assert out["weaker_aim"] is True
     assert "falls short" in out["reason"]
     assert out["aim_at"] == "2.d4"
 

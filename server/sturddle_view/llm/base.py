@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from .transcript import Transcript
 
 
-ChunkKind = Literal["text", "thinking", "tool_use", "usage", "provider_output"]
+ChunkKind = Literal["text", "thinking", "tool_use", "usage", "provider_output", "truncated"]
 
 # Canonical (Anthropic-shaped) content-block type of one tool's result.
 TOOL_RESULT_BLOCK = "tool_result"
@@ -111,6 +111,10 @@ class ProviderChunk:
     at most once per round, opaque to the coordinator, which stores it on
     the round's assistant message under PROVIDER_OUTPUT_KEY. Ordered before
     any tool_use for the same reason as usage.
+
+    Truncated: `kind="truncated"`, at most once per round, before any
+    tool_use: the round stopped at its output-token cap (Anthropic only, so
+    far).
 
     `tool_input_error` carries why a tool_use's arguments could not be
     parsed (e.g. concatenated JSON objects). When set, the coordinator skips

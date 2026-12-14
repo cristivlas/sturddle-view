@@ -202,8 +202,12 @@ async def test_stream_adaptive_shape_from_capability_fetch(install_fake_httpx):
     p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=True,
                           thinking_budget_tokens=_BUDGET)
     await _drain(p)
-    assert client.last_body["thinking"] == {"type": "adaptive", "display": "summarized"}
-    assert client.last_body["max_tokens"] == anthropic_mod._MAX_TOKENS
+    assert client.last_body["thinking"] == {
+        "type": "adaptive", "display": "summarized",
+        "block_binding": anthropic_mod._BLOCK_BINDING,
+    }
+    # adaptive thinking shares max_tokens with the answer: the larger cap
+    assert client.last_body["max_tokens"] == anthropic_mod._THINKING_MAX_TOKENS
     # second stream serves the mode from cache -- no extra GET
     await _drain(p)
     assert client.get_calls == 1
@@ -233,7 +237,10 @@ async def test_stream_fetch_failure_uses_heuristic_uncached(install_fake_httpx):
     p = AnthropicProvider(api_key=_KEY, model="claude-opus-4-8",
                           thinking_enabled=True)
     await _drain(p)
-    assert client.last_body["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert client.last_body["thinking"] == {
+        "type": "adaptive", "display": "summarized",
+        "block_binding": anthropic_mod._BLOCK_BINDING,
+    }
     # fallback guesses must not be pinned
     assert anthropic_mod._thinking_caps_cache == {}
 
@@ -271,7 +278,10 @@ async def test_stream_always_on_model_ignores_the_off_setting(install_fake_httpx
     p = AnthropicProvider(api_key=_KEY, model="claude-a", thinking_enabled=False,
                           thinking_effort="low")
     await _drain(p)
-    assert client.last_body["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert client.last_body["thinking"] == {
+        "type": "adaptive", "display": "summarized",
+        "block_binding": anthropic_mod._BLOCK_BINDING,
+    }
     assert client.last_body["output_config"] == {"effort": "low"}
 
 

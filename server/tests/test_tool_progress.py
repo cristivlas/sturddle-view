@@ -43,7 +43,7 @@ class _FakeSearch:
 
     async def __call__(
         self, engine_launcher, board, limit, *,
-        bus, game_id, cancel_token, root_moves=None, settings_provider=None,
+        bus, game_id, cancel_token, root_moves=None, settings_provider=None, watch=None,
     ):
         self._log.append(("searched", [m.uci() for m in root_moves or []]))
         best, cp = (root_moves[0], _CAND_CP) if root_moves else (_FREE_BEST, _FREE_CP)
