@@ -15,8 +15,7 @@ SSE shape we care about:
 - `message_start` / `message_delta` -- carry the `usage` accounting
   (input + cache fields up front, final output_tokens in the delta).
 - `message_stop` -- terminal; we yield one `usage` chunk, then any held
-  tool_use chunks. The order matters: the coordinator stops consuming
-  at the first tool_use, so usage must precede it.
+  tool_use chunks: a round's tool calls come last.
 
 Errors mid-stream arrive as `event: error` with a JSON envelope. HTTP
 errors before the stream opens come back as a non-200 status.
@@ -221,9 +220,9 @@ def _held_chunks(
     truncated: bool = False, layout: list[dict] | None = None,
     cut_id: str | None = None,
 ) -> list[ProviderChunk]:
-    """End-of-stream flush: usage first (the coordinator stops consuming at
-    the first tool_use), then a truncated marker and the thinking layout,
-    then the held tool_use chunks, less `cut_id` (a call the cap cut off)."""
+    """End-of-stream flush: usage first, then a truncated marker and the
+    thinking layout, then the held tool_use chunks, less `cut_id` (a call
+    the cap cut off)."""
     pending_tools = [c for c in pending_tools if not cut_id or c.tool_use_id != cut_id]
     held: list[ProviderChunk] = []
     if usage_fields:
@@ -278,8 +277,9 @@ def _stored_layout(raw: Any) -> list[dict] | None:
 def _with_thinking(content: Any, layout: list[dict]) -> list[dict]:
     """The response as it came, thinking blocks verbatim: a thinking block
     binds the text before it, so the raw text goes back, not the
-    coordinator's cleaned copy. Only calls the coordinator kept go back,
-    and no thinking after the last of them (a turn can't end in one)."""
+    coordinator's cleaned copy. Only calls the coordinator kept go back
+    (not one the output cap cut off), and no thinking after the last of
+    them (a turn can't end in one)."""
     blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content or [])
     calls = {b.get("id"): b for b in blocks if b.get("type") == "tool_use"}
     out: list[dict] = []
@@ -506,8 +506,8 @@ class AnthropicProvider(LLMProvider):
         # Index -> open block state. For text/thinking we just remember
         # the kind so deltas route correctly; for tool_use we keep a full
         # accumulator, build the chunk at content_block_stop, and hold it
-        # in `pending_tools` until message_stop -- the usage chunk must go
-        # first (the coordinator stops consuming at the first tool_use).
+        # in `pending_tools` until message_stop -- the usage chunk goes
+        # first, the round's tool calls last.
         open_text_kinds: dict[int, str] = {}
         open_tools: dict[int, _ToolUseAccumulator] = {}
         pending_tools: list[ProviderChunk] = []

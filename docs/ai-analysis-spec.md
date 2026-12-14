@@ -65,9 +65,13 @@ Round body, in order:
 1. Stream chunks from the provider (`text`, `thinking`, `tool_use`).
 2. Publish `text` deltas as `ai_info` events, `thinking` as
    `ai_thinking`. A `tool_use` chunk ends the round, except that
-   `play_out` steps of different ideas may share one (dispatched in
-   order, one step per idea, results in one message); a call that can't
-   join stays unsent.
+   `play_out` steps of different ideas and read-only calls (`ToolSpec.read_only`:
+   `piece_at`, `validate_move`, `material`, `tactics`, `report_line`,
+   `plan`, `related_openings`) may share one (dispatched in order, one
+   step per idea, results in one message). A call that ends the round runs
+   only as its first call. Calls past the end are kept and answered
+   `not_run` (every call gets a result); prose past the end stops the
+   stream.
 3. Decide exit / continuation:
    - Clean round (no tool_use) -> break. Natural end of turn, unless the
      completeness nudge fires: with no accepted `recommend_move` yet, the
@@ -321,7 +325,11 @@ engine's own pick.
   candidate moves in the live position. Operates on the live board via
   `board_provider` (no FEN input). Uses UCI `searchmoves` (python-chess
   `root_moves` kwarg). MultiPV engine: one search for all candidates
-  (ignores Lines); otherwise one search each. SHIPPED.
+  (ignores Lines); otherwise one search each. In a live game, asked
+  deeper than `SV_AI_SEARCH_DEPTH`, the search stops early once one
+  candidate stays clearly ahead (the settle rules), never below that
+  depth or one a search of the same set reached; the result then notes
+  the depth it stopped at. The ranking never settles the pick. SHIPPED.
 - `report_line(moves)` - pure legality replay of a SAN/UCI continuation
   (no engine); grounds any line the narrator names before naming it.
   Capped at `SV_AI_REPORT_LINE_MAX_PLIES`. SHIPPED.

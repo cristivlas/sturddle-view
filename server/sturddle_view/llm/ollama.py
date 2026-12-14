@@ -592,7 +592,7 @@ class OllamaProvider(LLMProvider):
             yield ProviderChunk(kind="thinking", text=think_tail)
 
         # Usage before tool_use -- same ordering contract as the other
-        # providers: the coordinator stops consuming at the first tool_use.
+        # providers: a round's tool calls come last.
         if usage is not None:
             yield ProviderChunk(kind="usage", usage=usage)
         if context_full:

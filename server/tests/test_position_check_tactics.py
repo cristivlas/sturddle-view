@@ -118,3 +118,34 @@ def test_has_position_flags_sees_illegality_claims():
     after = before.copy()
     after.push_san("O-O")
     assert has_position_flags("Refuted: the move is illegal.", before, after)
+
+
+_SAC_FEN = "r4rk1/pp3p1p/4p1p1/2P3P1/1q2BP2/4Q3/2P5/2KR3R w - - 0 24"
+
+
+def _around(fen: str, san: str) -> tuple[chess.Board, chess.Board]:
+    before = chess.Board(fen)
+    after = before.copy()
+    after.push_san(san)
+    return before, after
+
+
+def test_has_position_flags_skips_a_run_neither_board_reaches():
+    # 27...Rg8 28.gxf6+ continues the line named before it: moves in
+    # another position, no claim about either board
+    before, after = _around(_SAC_FEN, "Rxh7")
+    text = (
+        "holds: 24.Rxh7 Kxh7 25.Rh1+ Kg7 26.Bxg6 f6 27.Bf5 keeps a winning attack. "
+        "One line is 27...Rg8 28.gxf6+ Kf8 29.f7 Rxg1+ 30.Rxg1 exf5 31.Rg8+ Kxf7 32.Rxa8."
+    )
+    assert not has_position_flags(text, before, after)
+
+
+def test_has_position_flags_judges_a_named_illegal_move_by_the_claim():
+    before, after = _around(_SAC_FEN, "Rxh7")
+    # true: no white piece reaches a8
+    assert not has_position_flags("Qxa8 is not a legal move here.", before, after)
+    # false: Qd4 is legal
+    assert has_position_flags("Qd4 is illegal.", before, after)
+    # the move under test is legal by construction
+    assert has_position_flags("Rxh7 is illegal.", before, after)

@@ -477,11 +477,26 @@ def handled_continuation_spans(text: str, board: chess.Board) -> list[tuple[int,
     move-token recognizer skips any match inside these, so a move in a handled
     line is not re-checked in isolation -- avoiding a wrong-POV false flag on a
     cleared line, or a double strike on a flagged one. A run whose first move is
-    already illegal is NOT handled here; its tokens stay visible to per-token."""
+    already illegal is NOT handled here; its tokens stay visible to per-token.
+    Nor is a run at a ply `board` can't reach (see _unanchored_run_spans), but
+    its span is returned too: no check here can judge it."""
     return [
         span
         for _run, span, moves, _move_spans, anchor in _iter_anchored_runs(text, board)
         if _line_check_owns_run(moves, anchor)
+    ] + _unanchored_run_spans(text, board)
+
+
+def _unanchored_run_spans(text: str, board: chess.Board) -> list[tuple[int, int]]:
+    """Spans of numbered runs whose lead ply `board` can't reach (a later
+    move, or one before its history): lines in another position, such as a
+    continuation after moves named elsewhere ("27...Rg8 28.gxf6+ Kf8"). Their
+    unmarked moves are no claims about `board`, so per-token checks skip them,
+    as they already skip a numbered token citing another ply."""
+    return [
+        match.span()
+        for match in _CONTINUATION_RE.finditer(text)
+        if _LEADING_NUM_RE.match(match.group(0)) and _anchor_board(match.group(0), board) is None
     ]
 
 
@@ -1542,12 +1557,14 @@ def iter_false_occupancy_claims(text: str, board: chess.Board):
 
 def _flagged_surfaces(text: str, board: chess.Board) -> set[str]:
     """Exact prose spans a non-LLM board recognizer flags on `board`: illegal
-    moves/lines, false piece, file, file-openness, bishop-color, pin/fork
-    and occupancy claims. Tool mentions are board-independent and excluded
-    here (see
-    has_position_flags). Strict -- the whole text, no future-line truncation
-    or opening carve-out. One shared dedup set across the move recognizers,
-    as the striking path uses."""
+    moves/lines, false piece, file, file-openness, bishop-color, pin/fork,
+    occupancy and "<SAN> is illegal" claims. Tool mentions are
+    board-independent and excluded here (see has_position_flags). Strict --
+    the whole text, no future-line truncation or opening carve-out. One shared
+    dedup set across the move recognizers, as the striking path uses. A move
+    called illegal is judged by that claim alone, never as a move played."""
+    claims = list(iter_false_illegality_claims(text, board))
+    text = _SAN_ILLEGAL_CLAIM_RE.sub(lambda m: " " * len(m.group(0)), text)
     handled_spans = handled_continuation_spans(text, board)
     seen_moves: set[str] = set()
     out: set[str] = set()
@@ -1573,6 +1590,8 @@ def _flagged_surfaces(text: str, board: chess.Board) -> set[str]:
         out.add(surface)
     for surface, _label, _fact in iter_false_occupancy_claims(text, board):
         out.add(surface)
+    for surface, _label, _fact in claims:
+        out.add(surface)
     return out
 
 
@@ -1582,8 +1601,14 @@ def has_position_flags(text: str, before: chess.Board, after: chess.Board) -> bo
     `before`) and its replies (legal on `after`); a single board misfires on
     whichever side it isn't. So a board claim flags only when it holds on
     NEITHER board -- a real illegality/falsehood, not a boundary artifact.
-    Tool mentions are board-independent, so they flag regardless, as does
-    any illegality claim (the move under test is legal on `before`)."""
-    if find_tool_mentions(text) or mentions_illegality(text):
+    "<SAN> is illegal" is such a claim; tool mentions are board-independent,
+    so they flag regardless, as does calling the move under test (`after`'s
+    last move, legal on `before`) illegal, by name or naming no move."""
+    if find_tool_mentions(text) or mentions_illegality(_SAN_ILLEGAL_CLAIM_RE.sub(" ", text)):
+        return True
+    if after.move_stack and any(
+        _parse_san_real(before, m.group("token")) == after.move_stack[-1]
+        for m in _SAN_ILLEGAL_CLAIM_RE.finditer(text)
+    ):
         return True
     return bool(_flagged_surfaces(text, before) & _flagged_surfaces(text, after))

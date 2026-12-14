@@ -389,10 +389,9 @@ def test_messages_without_provider_output_translate_block_by_block():
     ]
 
 
-def test_provider_output_replays_round_in_order_minus_unkept_calls():
-    # The coordinator kept c1 only (it ends a round at a call that can't
-    # share it); c2 has no result, so replaying it would 400 -- and so
-    # would rs_2, the reasoning left without its following item.
+def test_provider_output_replays_round_whole():
+    # Every call of the round is answered (run or not_run), so the output
+    # goes back as it came, reasoning items in place.
     output = [
         {"type": "reasoning", "id": "rs_1", "encrypted_content": "enc"},
         {"type": "message", "id": "msg_1", "role": "assistant", "phase": "commentary",
@@ -406,10 +405,11 @@ def test_provider_output_replays_round_in_order_minus_unkept_calls():
         "content": [
             {"type": "text", "text": "looking"},
             {"type": "tool_use", "id": "c1", "name": "analyze", "input": {}},
+            {"type": "tool_use", "id": "c2", "name": "analyze", "input": {}},
         ],
         PROVIDER_OUTPUT_KEY: json.dumps(output),
     }
-    assert messages_anthropic_to_responses([assistant]) == output[:3]
+    assert messages_anthropic_to_responses([assistant]) == output
 
 
 @pytest.mark.parametrize("enabled, effort, shown", [

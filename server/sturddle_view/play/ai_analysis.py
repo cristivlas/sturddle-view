@@ -300,6 +300,16 @@ _RECOMMEND_FAILURE_NUDGE = (
     "then recommend the best move that survives." + _NO_ACK_CLAUSE
 )
 
+# A call that can't share the round (any but a play_out step or a
+# read-only tool's) ends it, and runs only as the round's first call; it
+# and every call after it are otherwise answered, never run: they were
+# chosen before the results they depend on came back.
+_NOT_RUN_ERROR = "not_run"
+_NOT_RUN_DETAIL = (
+    "not run: chosen before `{tool}`'s result; send it again if still "
+    "needed after reading the results"
+)
+
 # play_out steps of different ideas share a round; a second step of one
 # idea in the same round was chosen before its reply came back, so it is
 # refused undispatched (a pre-scripted line breaks once the engine diverges).
@@ -849,10 +859,11 @@ def _replayed_lines(call: ProviderChunk, output) -> list[str]:
     return [line] if isinstance(line, str) and line else []
 
 
-def _shares_round(call: ProviderChunk) -> bool:
+def _shares_round(call: ProviderChunk, registry: ToolRegistry) -> bool:
     """True for a call that may share its round with others: a play_out
-    step (ideas are independent, so their steps can go out together)."""
-    return call.tool_name == PLAY_OUT_TOOL_NAME
+    step (ideas are independent, so their steps can go out together) or a
+    read-only tool's (a board read needs no other call's result)."""
+    return call.tool_name == PLAY_OUT_TOOL_NAME or registry.read_only(call.tool_name)
 
 
 def _repeats_idea(call: ProviderChunk, stepped: set[str]) -> bool:
@@ -1064,11 +1075,17 @@ class _LoopState:
 
 @dataclass(slots=True)
 class _Round:
-    """One provider round: its chunks and the tool calls it carries (one,
-    or several play_out steps -- see _shares_round)."""
+    """One provider round: its chunks and every tool call the response
+    carried. A call that can't share the round ends it (see
+    _shares_round); calls past the end are answered not_run."""
     index: int
     chunks: list[ProviderChunk] = field(default_factory=list)
     pending_tools: list[ProviderChunk] = field(default_factory=list)
+    # pending_tools from this index on are past the round's end; None:
+    # they all run.
+    held_from: int | None = None
+    # the move was already final when the round's calls came in
+    final_before: bool = False
     # Per-round thinking duration, carried on the first non-thinking
     # event so the client shows it correctly on replay (a client-side
     # Date.now() delta collapses to ~0 when replay fires at once).
@@ -1756,10 +1773,11 @@ class AIAnalysisCoordinator:
         round_index: int,
     ) -> _Round:
         """Run one provider call, streaming its text and thinking onto the
-        bus. Its tool calls are returned as `pending_tools`: any call ends
-        the round, except that play_out steps (of different ideas) may share
-        it. A call that can't join stays unsent, as when one call ended
-        every round."""
+        bus. All its tool calls are returned as `pending_tools`: any call
+        ends the round, except that play_out steps (of different ideas) and
+        read-only calls may share it; a call that ends it runs only as the
+        first. Calls past the end are kept, to be answered not_run; prose
+        past it ends the stream (an inline call's made-up continuation)."""
         emit = config.emit
         game_id = config.game_id
         rnd = _Round(index=round_index)
@@ -1779,7 +1797,8 @@ class AIAnalysisCoordinator:
         # Strip paired markdown (**, __, `) so the panel renders clean
         # prose rather than raw emphasis markers.
         async for chunk in strip_markdown_stream(provider_stream):
-            if chunk.kind == "tool_use" and rnd.pending_tools and not _shares_round(chunk):
+            ended = rnd.held_from is not None
+            if ended and chunk.kind in ("text", "thinking"):
                 break
             rnd.chunks.append(chunk)
             await config.transcript.chunk(round_index, chunk)
@@ -1809,12 +1828,10 @@ class AIAnalysisCoordinator:
             elif chunk.kind == "truncated":
                 rnd.truncated = True
             elif chunk.kind == "tool_use":
-                # A call that can't share the round ends it here. (Providers
-                # order the round's usage chunk before any tool_use, so it
-                # isn't lost to this break.)
                 rnd.pending_tools.append(chunk)
-                if not _shares_round(chunk):
-                    break
+                if not ended and not _shares_round(chunk, config.registry):
+                    first = len(rnd.pending_tools) == 1
+                    rnd.held_from = len(rnd.pending_tools) - (0 if first else 1)
         return rnd
 
     async def _check_round_prose(
@@ -1998,13 +2015,20 @@ class AIAnalysisCoordinator:
     ) -> None:
         """Run the round's tool calls in order and append their results in
         one message (plus any `correction` and failure nudge) for the next
-        round."""
+        round. Calls past the round's end get a not_run result, so every
+        call the model sent is answered."""
         messages.append(_assistant_message(rnd.chunks))
         results: list[tuple[str, dict, str | None]] = []
         stepped: set[str] = set()
-        for call in rnd.pending_tools:
-            output = await self._run_round_call(config, st, rnd, call, stepped)
-            card = self._inject_card_once(
+        rnd.final_before = st.final_pick
+        for i, call in enumerate(rnd.pending_tools):
+            held = rnd.held_from is not None and i >= rnd.held_from
+            # the last call that runs: the held ones were chosen before its result
+            held_by = rnd.pending_tools[rnd.held_from - 1].tool_name if held else None
+            output = await self._run_round_call(
+                config, st, rnd, call, stepped, held_by=held_by,
+            )
+            card = None if held else self._inject_card_once(
                 call.tool_name, st.cards_injected, registry=config.registry,
             )
             results.append((call.tool_use_id, output, card))
@@ -2035,11 +2059,16 @@ class AIAnalysisCoordinator:
         rnd: _Round,
         pending_tool: ProviderChunk,
         stepped: set[str],
+        *,
+        held_by: str | None = None,
     ) -> dict:
         """One tool call of the round: its dispatch (or dedup hit), the
         loop policy it feeds, its UI events and transcript entry. Returns
         the result the model reads. `stepped` collects the ideas play_out
-        stepped this round; a second step of one is refused undispatched."""
+        stepped this round; a second step of one is refused undispatched.
+        `held_by`: the round's last running tool -- this call is past the
+        round's end: answered not_run, undispatched, feeding no policy; a
+        pick made final in this same round doesn't refuse it."""
         emit = config.emit
         game_id = config.game_id
         mode = config.mode
@@ -2047,10 +2076,11 @@ class AIAnalysisCoordinator:
         # Single-slot dedup. Cache hit returns the prior result
         # without re-dispatching and without a duplicate UI dot.
         key = self._dedup_key(pending_tool)
-        refuse = st.final_pick
+        refuse = st.final_pick and (held_by is None or rnd.final_before)
         rnd.refused = rnd.refused or refuse
         cache_hit = (
             not refuse
+            and held_by is None
             and key is not None
             and st.last_call is not None
             and st.last_call[0] == key
@@ -2087,6 +2117,10 @@ class AIAnalysisCoordinator:
                 with reporting_progress(reporter):
                     if refuse:
                         tool_output = tool_error(_MOVE_FINAL_ERROR, _MOVE_FINAL_DETAIL)
+                    elif held_by is not None:
+                        tool_output = tool_error(
+                            _NOT_RUN_ERROR, _NOT_RUN_DETAIL.format(tool=held_by),
+                        )
                     elif _repeats_idea(pending_tool, stepped):
                         tool_output = tool_error(
                             _ONE_STEP_PER_IDEA_ERROR, _ONE_STEP_PER_IDEA_DETAIL,
@@ -2098,7 +2132,7 @@ class AIAnalysisCoordinator:
             finally:
                 if is_delegate:
                     self._active_delegate_id = None
-            if key is not None:
+            if key is not None and held_by is None:
                 # Cache success and error alike (deterministic rejection
                 # is as redundant as success) -- and always the raw
                 # result: the red-team hold below is per-call policy.
@@ -2177,7 +2211,11 @@ class AIAnalysisCoordinator:
         st.replayed_lines.extend(_replayed_lines(pending_tool, tool_output))
         # An accepted recommend_move is the turn's pick. Safe to read a
         # cached result: the cached uci matches a fresh dispatch's.
-        if config.track_recommend and pending_tool.tool_name == RECOMMEND_MOVE_TOOL_NAME:
+        if (
+            config.track_recommend
+            and pending_tool.tool_name == RECOMMEND_MOVE_TOOL_NAME
+            and held_by is None
+        ):
             st.recommend_attempts += 1
             accepted = _is_accepted_recommend(tool_output)
             if accepted:

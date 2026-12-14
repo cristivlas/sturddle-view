@@ -264,7 +264,7 @@ async def test_usage_chunk_yields_before_held_tool_use(install_fake_httpx):
     # Usage arrives in message_start (input + cache) and message_delta
     # (final output), both after/around the tool_use block on the wire.
     # The provider must reorder: one usage chunk first, then the held
-    # tool_use -- the coordinator stops consuming at the first tool_use.
+    # tool_use -- so the coordinator has it before acting on the round's calls.
     install_fake_httpx(lines=[
         'data: {"type":"message_start","message":{"usage":{"input_tokens":120,"output_tokens":1,"cache_read_input_tokens":30,"cache_creation_input_tokens":10}}}',
         'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"analyze"}}',

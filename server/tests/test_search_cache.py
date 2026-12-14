@@ -173,3 +173,54 @@ async def test_cancelled_search_not_cached(_patched):
     # A fresh request for the same key must run the search (not cached).
     await _search(cache, board, 6)
     assert _patched.calls == 2
+
+
+_DEFAULT_DEPTH = tools_engine._DEFAULT_TOP_MOVES_DEPTH
+
+
+def _ranking_watch(board, depth, *, live=True, multipv=2, cache=None):
+    cache = cache or SearchCache(live_root_provider=lambda: board if live else None)
+    moves = [board.parse_san("e4"), board.parse_san("d4")]
+    return cache._ranking_watch(board, moves, multipv, depth, None)
+
+
+def test_ranking_watch_only_past_the_default_depth_on_the_live_root():
+    board = chess.Board()
+    assert _ranking_watch(board, _DEFAULT_DEPTH) is None
+    assert _ranking_watch(board, _DEFAULT_DEPTH + 6, live=False) is None
+    assert _ranking_watch(board, _DEFAULT_DEPTH + 6, multipv=1) is None
+    assert _ranking_watch(board, _DEFAULT_DEPTH + 6) is not None
+
+
+def test_ranking_watch_floor_clears_the_default_and_a_reached_depth():
+    board = chess.Board()
+    cache = SearchCache(live_root_provider=lambda: board)
+    deep = _DEFAULT_DEPTH + 10
+    floor = _ranking_watch(board, deep, cache=cache)._min_depth
+    assert floor >= _DEFAULT_DEPTH
+    # a search of the same set already reached past that floor: no stop
+    # until deeper than it went
+    moves = [board.parse_san("e4"), board.parse_san("d4")]
+    cache._lines[(cache._key(board, moves), 2)] = (floor + 3, [])
+    assert _ranking_watch(board, deep, cache=cache)._min_depth == floor + 4
+
+
+def _info(board, san, cp, depth, rank):
+    return {
+        "pv": [board.parse_san(san)], "depth": depth, "multipv": rank,
+        "score": chess.engine.PovScore(chess.engine.Cp(cp), chess.WHITE),
+    }
+
+
+def test_ranking_watch_stops_once_one_candidate_stays_clearly_ahead():
+    board = chess.Board()
+    watch = _ranking_watch(board, _DEFAULT_DEPTH + 10)
+    floor = watch._min_depth
+    stopped_at = None
+    for depth in range(1, floor + 5):
+        for info in (_info(board, "e4", 400, depth, 1), _info(board, "d4", 0, depth, 2)):
+            if watch(info):
+                stopped_at = depth
+        if stopped_at:
+            break
+    assert stopped_at == floor

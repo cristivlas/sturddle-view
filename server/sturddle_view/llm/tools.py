@@ -94,6 +94,9 @@ class ToolSpec:
     # Properties merged into input_schema each time schemas() is built, for
     # args that exist only under live conditions (analyze's `lines`).
     extra_properties: Callable[[], dict[str, Any]] | None = None
+    # no engine search, and nothing another call's result depends on: its
+    # calls may share a round
+    read_only: bool = False
 
     def wire_schema(self) -> dict[str, Any]:
         extra = self.extra_properties() if self.extra_properties else None
@@ -137,6 +140,11 @@ class ToolRegistry:
             return self._tools[name][1]
         except KeyError as e:
             raise UnknownToolError(name) from e
+
+    def read_only(self, name: str) -> bool:
+        """`name`'s spec is read-only; False for an unknown tool."""
+        entry = self._tools.get(name)
+        return entry is not None and entry[0].read_only
 
     def spec(self, name: str) -> ToolSpec:
         try:
