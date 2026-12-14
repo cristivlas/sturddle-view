@@ -41,6 +41,7 @@ from .base import (
     THINKING_NONE,
     CONTROL_TIMEOUT_S,
     JSON_HEADERS,
+    PROVIDER_OUTPUT_KEY,
     LLMProvider,
     Message,
     ProviderChunk,
@@ -64,6 +65,22 @@ _BUDGET_TOKENS_KEY = "budget_tokens"
 # rarely truncates a coaching prose response. Env override for ops.
 _DEFAULT_MAX_TOKENS = 4096
 _MAX_TOKENS = env_int("SV_AI_MAX_TOKENS", _DEFAULT_MAX_TOKENS, min_value=1)
+# Adaptive thinking: max_tokens caps thinking and the answer together, and
+# at high effort the thinking alone outruns _MAX_TOKENS.
+_DEFAULT_THINKING_MAX_TOKENS = 32000
+_THINKING_MAX_TOKENS = env_int(
+    "SV_AI_THINKING_MAX_TOKENS", _DEFAULT_THINKING_MAX_TOKENS, min_value=1,
+)
+_STOP_MAX_TOKENS = "max_tokens"
+# Thinking blocks go back verbatim on tool rounds, so the model keeps its
+# reasoning instead of re-deriving the board each round. Newer models bind
+# a block to the history before it; a block whose history changed is
+# dropped, not a 400 (needs the beta header).
+_BLOCK_BINDING_BETA = "thinking-binding-controls-2026-08-01"
+_BLOCK_BINDING = {"prefix_mismatch_behavior": "drop_block"}
+# provider_output: the response's content layout, thinking blocks verbatim
+_LAYOUT_KEY = "anthropic_layout"
+_THINKING_BLOCKS = ("thinking", "redacted_thinking")
 # Name fallback: Opus from this version on is adaptive-thinking only.
 _ADAPTIVE_THINKING_MIN_MAJOR = 4
 _ADAPTIVE_THINKING_MIN_MINOR = 6
@@ -201,12 +218,87 @@ class _ToolUseAccumulator:
 
 def _held_chunks(
     usage_fields: dict[str, int], pending_tools: list[ProviderChunk],
+    truncated: bool = False, layout: list[dict] | None = None,
+    cut_id: str | None = None,
 ) -> list[ProviderChunk]:
     """End-of-stream flush: usage first (the coordinator stops consuming at
-    the first tool_use), then the held tool_use chunks."""
-    if not usage_fields:
-        return list(pending_tools)
-    return [ProviderChunk(kind="usage", usage=ProviderUsage(**usage_fields)), *pending_tools]
+    the first tool_use), then a truncated marker and the thinking layout,
+    then the held tool_use chunks, less `cut_id` (a call the cap cut off)."""
+    pending_tools = [c for c in pending_tools if not cut_id or c.tool_use_id != cut_id]
+    held: list[ProviderChunk] = []
+    if usage_fields:
+        held.append(ProviderChunk(kind="usage", usage=ProviderUsage(**usage_fields)))
+    if truncated:
+        held.append(ProviderChunk(kind="truncated"))
+    # a thinking block cut off at the cap has no signature: never sent back
+    layout = [
+        b for b in layout or ()
+        if b.get("type") != "thinking" or b["block"].get("signature")
+    ]
+    if any(b.get("type") in _THINKING_BLOCKS for b in layout):
+        held.append(ProviderChunk(
+            kind="provider_output", provider_output=json.dumps({_LAYOUT_KEY: layout}),
+        ))
+    return [*held, *pending_tools]
+
+
+def _cut_id(truncated: bool, layout: list[dict]) -> str | None:
+    """The call the cap cut off: the response's last block, when a call."""
+    if truncated and layout and layout[-1].get("type") == "tool_use":
+        return layout[-1].get("id")
+    return None
+
+
+def _wire_messages(messages: list[Message], passback: bool) -> list[Message]:
+    """`messages` as sent: an assistant turn's thinking blocks put back where
+    they were (when `passback`), the stored layout itself never sent."""
+    out: list[Message] = []
+    for m in messages:
+        if PROVIDER_OUTPUT_KEY not in m:
+            out.append(m)
+            continue
+        layout = _stored_layout(m[PROVIDER_OUTPUT_KEY]) if passback else None
+        m = {k: v for k, v in m.items() if k != PROVIDER_OUTPUT_KEY}
+        if layout:
+            m["content"] = _with_thinking(m.get("content"), layout)
+        out.append(m)
+    return out
+
+
+def _stored_layout(raw: Any) -> list[dict] | None:
+    """The layout a provider_output holds; None for another provider's."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    layout = data.get(_LAYOUT_KEY) if isinstance(data, dict) else None
+    return layout if isinstance(layout, list) else None
+
+
+def _with_thinking(content: Any, layout: list[dict]) -> list[dict]:
+    """The response as it came, thinking blocks verbatim: a thinking block
+    binds the text before it, so the raw text goes back, not the
+    coordinator's cleaned copy. Only calls the coordinator kept go back,
+    and no thinking after the last of them (a turn can't end in one)."""
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content or [])
+    calls = {b.get("id"): b for b in blocks if b.get("type") == "tool_use"}
+    out: list[dict] = []
+    for item in layout:
+        kind = item.get("type")
+        if kind in _THINKING_BLOCKS:
+            out.append(item["block"])
+        elif kind == "text":
+            # the API rejects a blank text block
+            if (item.get("text") or "").strip():
+                out.append({"type": "text", "text": item["text"]})
+        elif kind == "tool_use" and item.get("id") in calls:
+            out.append(calls.pop(item["id"]))
+    while out and out[-1].get("type") in _THINKING_BLOCKS:
+        out.pop()
+    out.extend(calls.values())
+    if not any(b.get("type") not in _THINKING_BLOCKS for b in out):
+        return blocks
+    return out
 
 
 class AnthropicProvider(LLMProvider):
@@ -351,7 +443,6 @@ class AnthropicProvider(LLMProvider):
         body: dict[str, Any] = {
             "model": self._model,
             "max_tokens": _MAX_TOKENS,
-            "messages": messages,
             "stream": True,
             # Top-level auto-caching: places one cache breakpoint on the
             # last cacheable block, so each agent round reads the prior
@@ -369,8 +460,21 @@ class AnthropicProvider(LLMProvider):
             body["tools"] = tools
         # `thinking=False` forces it off for this call (verifier sub-runs).
         # Off with no effort saved has nothing to send, whatever the model.
-        if (thinking is not False and self._thinking_enabled) or self._thinking_effort:
+        # max_tokens caps thinking and the answer together; a model that can
+        # think adaptively may do so with the setting off (always-on,
+        # default-on), so the lift doesn't wait on the setting. Off: no
+        # lookup -- the cached caps, else the name heuristic, which takes
+        # some default-on models for budget ones (no lift until cached).
+        thinks_on = (thinking is not False and self._thinking_enabled) or self._thinking_effort
+        if thinks_on:
             caps = await self._resolve_thinking_caps()
+        else:
+            caps = _thinking_caps_cache.get(self._model) or _ThinkingCaps(
+                _thinking_mode_fallback(self._model),
+            )
+        if caps.mode == THINKING_ADAPTIVE:
+            body["max_tokens"] = max(_MAX_TOKENS, _THINKING_MAX_TOKENS)
+        if thinks_on:
             # A model that can't turn thinking off thinks whatever the
             # setting, so its effort applies either way, verifier included.
             wanted = self._thinks(caps, thinking)
@@ -384,6 +488,12 @@ class AnthropicProvider(LLMProvider):
             effort = self._effort(caps, thinking)
             if effort:
                 body["output_config"] = {"effort": effort}
+        passback = (body.get("thinking") or {}).get("type") == "adaptive"
+        headers = self._headers()
+        if passback:
+            body["thinking"] = {**body["thinking"], "block_binding": _BLOCK_BINDING}
+            headers["anthropic-beta"] = _BLOCK_BINDING_BETA
+        body["messages"] = _wire_messages(messages, passback)
 
         log.info(
             "%s stream: model=%s thinking=%s",
@@ -402,11 +512,18 @@ class AnthropicProvider(LLMProvider):
         open_tools: dict[int, _ToolUseAccumulator] = {}
         pending_tools: list[ProviderChunk] = []
         usage_fields: dict[str, int] = {}
+        truncated = False
         flushed = False
+        # The response's blocks in order, thinking ones verbatim (passback).
+        layout: list[dict] = []
+        open_thinking: dict[int, dict] = {}
+        open_layout_text: dict[int, dict] = {}
+        # a call whose arguments the cap cut off: raised unless it was
+        cut_call: RuntimeError | None = None
 
         async with httpx.AsyncClient(timeout=None) as client:
             async with client.stream(
-                "POST", f"{_ANTHROPIC_BASE}{_MESSAGES_PATH}", json=body, headers=self._headers(),
+                "POST", f"{_ANTHROPIC_BASE}{_MESSAGES_PATH}", json=body, headers=headers,
             ) as resp:
                 if resp.status_code != HTTPStatus.OK:
                     raw = (await resp.aread()).decode("utf-8", errors="replace")
@@ -445,8 +562,21 @@ class AnthropicProvider(LLMProvider):
                                 tool_use_id=block.get("id", "") or "",
                                 tool_name=block.get("name", "") or "",
                             )
+                            layout.append({"type": btype, "id": block.get("id", "")})
                         elif btype in ("text", "thinking"):
                             open_text_kinds[idx] = btype
+                            if btype == "thinking":
+                                open_thinking[idx] = {
+                                    "type": "thinking",
+                                    "thinking": block.get("thinking") or "",
+                                    "signature": block.get("signature") or "",
+                                }
+                                layout.append({"type": btype, "block": open_thinking[idx]})
+                            else:
+                                open_layout_text[idx] = {"type": btype, "text": block.get("text") or ""}
+                                layout.append(open_layout_text[idx])
+                        elif btype == "redacted_thinking":
+                            layout.append({"type": btype, "block": dict(block)})
                     elif etype == "content_block_delta":
                         idx = evt.get("index", 0)
                         delta = evt.get("delta") or {}
@@ -454,14 +584,21 @@ class AnthropicProvider(LLMProvider):
                         if dtype == "text_delta":
                             kind = open_text_kinds.get(idx, "text")
                             text = delta.get("text") or ""
+                            if idx in open_layout_text:
+                                open_layout_text[idx]["text"] += text
                             if text:
                                 yield ProviderChunk(kind=kind, text=text)
                         elif dtype == "thinking_delta":
                             # Anthropic's extended thinking surfaces here
                             # (separate from text_delta on thinking blocks).
                             text = delta.get("thinking") or ""
+                            if idx in open_thinking:
+                                open_thinking[idx]["thinking"] += text
                             if text:
                                 yield ProviderChunk(kind="thinking", text=text)
+                        elif dtype == "signature_delta":
+                            if idx in open_thinking:
+                                open_thinking[idx]["signature"] += delta.get("signature") or ""
                         elif dtype == "input_json_delta":
                             acc = open_tools.get(idx)
                             if acc is not None:
@@ -470,16 +607,30 @@ class AnthropicProvider(LLMProvider):
                         idx = evt.get("index", 0)
                         acc = open_tools.pop(idx, None)
                         if acc is not None:
-                            pending_tools.append(acc.to_chunk())
+                            try:
+                                pending_tools.append(acc.to_chunk())
+                            except RuntimeError as exc:
+                                cut_call = exc
                         open_text_kinds.pop(idx, None)
                     elif etype == "message_start":
-                        _merge_usage(
-                            usage_fields, (evt.get("message") or {}).get("usage")
-                        )
+                        message = evt.get("message") or {}
+                        _merge_usage(usage_fields, message.get("usage"))
+                        if message.get("input_transformations"):
+                            log.info(
+                                "%s input_transformations: %s",
+                                PROVIDER_ANTHROPIC, message["input_transformations"],
+                            )
                     elif etype == "message_delta":
                         _merge_usage(usage_fields, evt.get("usage"))
+                        stop = (evt.get("delta") or {}).get("stop_reason")
+                        truncated = truncated or stop == _STOP_MAX_TOKENS
                     elif etype == "message_stop":
-                        for chunk in _held_chunks(usage_fields, pending_tools):
+                        if cut_call is not None and not truncated:
+                            raise cut_call
+                        for chunk in _held_chunks(
+                            usage_fields, pending_tools, truncated, layout if passback else None,
+                            _cut_id(truncated, layout),
+                        ):
                             yield chunk
                         flushed = True
                     elif etype == "error":
@@ -490,5 +641,10 @@ class AnthropicProvider(LLMProvider):
                 # Defensive: a stream that closed without message_stop still
                 # surfaces whatever was held back.
                 if not flushed:
-                    for chunk in _held_chunks(usage_fields, pending_tools):
+                    if cut_call is not None and not truncated:
+                        raise cut_call
+                    for chunk in _held_chunks(
+                        usage_fields, pending_tools, truncated, layout if passback else None,
+                        _cut_id(truncated, layout),
+                    ):
                         yield chunk

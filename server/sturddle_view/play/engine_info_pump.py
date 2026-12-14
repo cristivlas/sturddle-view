@@ -45,6 +45,7 @@ async def pump_engine_info(
     capture_score: Optional[dict] = None,
     cancel_token: Optional[CancelToken] = None,
     first_info_event: Optional[asyncio.Event] = None,
+    stop_when: Optional[Callable[[chess.engine.InfoDict], bool]] = None,
 ) -> tuple[chess.engine.InfoDict, bool]:
     """Drain `analysis` until completion or cooperative cancel.
 
@@ -63,6 +64,8 @@ async def pump_engine_info(
       engine sees bestmove and the context manager exits cleanly, and
       returns with the second tuple element True. Callers that rely on
       asyncio task cancellation (HVE) can leave `cancel_token=None`.
+    - `stop_when(info)`, asked after each info, stops the search the same
+      way when it returns True, but the result isn't cancelled.
 
     Returns `(last_info, cancelled)`. `last_info` is the most recent
     raw `InfoDict` seen so callers (e.g. the AI tool building its
@@ -70,6 +73,7 @@ async def pump_engine_info(
     """
     last: chess.engine.InfoDict = {}
     cancelled = False
+    stopped = False
     # Race the next info against cancel so an idle engine (no new chunks)
     # still hits the stop path. asyncio.wait + FIRST_COMPLETED is the
     # cancel-safe primitive; the pending task is awaited to swallow its
@@ -118,7 +122,10 @@ async def pump_engine_info(
                     capture_score.clear()
                     capture_score.update(entry)
                 await publish_engine_info(payload, bus=bus, game_id=game_id)
-        if cancelled:
+            if stop_when is not None and stop_when(info):
+                stopped = True
+                break
+        if cancelled or stopped:
             try:
                 analysis.stop()
             except chess.engine.EngineError:

@@ -686,7 +686,9 @@ def _setup_ai(app: FastAPI) -> None:
     # this turn (analyze, top_moves, play_out, test_aim, recommend_move, the
     # verifier) isn't re-searched. A turn on the same position, with the same
     # engine (_ai_engine_scope), keeps it; the coordinator clears it otherwise.
-    ai_search_cache = SearchCache()
+    ai_search_cache = SearchCache(
+        live_root_provider=lambda: _ai_board_provider() if _ai_live_provider() else None,
+    )
     # The narrator's play_out lines and first moves this turn: recommend_move
     # takes only a played-out move. The coordinator clears it at turn start.
     ai_play_out_record = PlayOutRecord(settings_provider=_ai_settings_provider)

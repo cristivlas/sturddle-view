@@ -315,6 +315,19 @@ _FALLBACK_NUDGE = (
     "move you played out." + _NO_ACK_CLAUSE
 )
 
+# Consecutive rounds that stopped at the output-token cap with no tool call:
+# the first is asked to act; the second falls back (as at the round cap)
+# when a pick is pending and something was played out; otherwise the round
+# exits as usual.
+_TRUNCATED_NUDGE = (
+    "Your reply ran out of output tokens before you acted. Think less and "
+    "act now: make the next tool call, or give your answer."
+)
+_TRUNCATED_FALLBACK_NUDGE = (
+    "Your reply ran out of output tokens again: call `recommend_move` now "
+    "with the best move you played out." + _NO_ACK_CLAUSE
+)
+
 # One-shot, both narrator modes: the model accepted a move it never
 # red-teamed. Hold the accept and ask for a delegate check of its aim;
 # a stalled model still gets its pick on the next attempt.
@@ -712,8 +725,9 @@ def _assistant_message(chunks: list[ProviderChunk]) -> Message:
     of blocks ({type:"text"|"tool_use", ...}) -- we collapse contiguous
     text deltas into one block and emit a tool_use block per call. Blank
     text blocks are dropped; a turn that ends up empty gets a placeholder
-    so it stays wire-valid. Thinking is not fed back (see the loop below).
-    A provider_output chunk rides along under PROVIDER_OUTPUT_KEY.
+    so it stays wire-valid. Thinking chunks are left out: a provider that
+    sends thinking back (Anthropic's signed blocks) keeps it in its
+    provider_output chunk, which rides along under PROVIDER_OUTPUT_KEY.
     """
     content: list[dict] = []
     provider_output = ""
@@ -728,8 +742,8 @@ def _assistant_message(chunks: list[ProviderChunk]) -> Message:
             content.append({"type": "text", "text": joined})
 
     for c in chunks:
-        # Thinking is omitted: we lack the signature Anthropic needs on a
-        # returned thinking block, and reasoning-as-text is the wrong shape.
+        # Thinking chunks are omitted: reasoning-as-text is the wrong shape
+        # (signed blocks come back through provider_output).
         if c.kind == "text":
             text_buf.append(c.text)
         elif c.kind == "tool_use":
@@ -797,7 +811,7 @@ async def _flush_think(emit, timer: _ThinkTimer, game_id, round_index: int) -> N
 
 def _round_produced_output(chunks: list[ProviderChunk]) -> bool:
     """True iff the round produced real fed-back output -- a tool_use or
-    non-whitespace text (thinking is not fed back, so it doesn't count).
+    non-whitespace text (thinking alone doesn't count).
     The completeness nudge ends the turn on a silent round instead of
     re-nudging a model that produced nothing."""
     for c in chunks:
@@ -987,6 +1001,8 @@ class _LoopState:
     per-round helpers."""
     cards_injected: set[str] = field(default_factory=set)
     last_call: tuple[tuple, dict] | None = None
+    # consecutive rounds that stopped at the output-token cap, no tool call
+    truncations: int = 0
     text_parts: list[str] = field(default_factory=list)
     recommended_uci: str | None = None
     recommended_depth: int | None = None
@@ -1059,6 +1075,8 @@ class _Round:
     think_timer: _ThinkTimer = field(default_factory=_ThinkTimer)
     # A tool call this round was refused: the move is final.
     refused: bool = False
+    # The round stopped at its output-token cap.
+    truncated: bool = False
 
     @property
     def had_text(self) -> bool:
@@ -1623,11 +1641,19 @@ class AIAnalysisCoordinator:
             st.rounds = round_index + 1
             self._maybe_fall_back(messages, config, st, round_index)
             rnd = await self._stream_round(messages, config, st, round_index)
+            if not rnd.truncated or rnd.pending_tools:
+                st.truncations = 0
             correction = await self._check_round_prose(config, st, rnd)
             if rnd.pending_tools:
                 await self._dispatch_round_tools(messages, config, st, rnd, correction)
                 if rnd.refused and self._after_final_refusal(messages, st, rnd):
                     break
+                continue
+            # a correction goes first: it is injected below, and its items
+            # are already marked as corrected
+            if rnd.truncated and correction is None and self._after_truncation(
+                messages, config, st, rnd,
+            ):
                 continue
             if correction is not None:
                 # A mismatch blocks natural exit: append the round's prose and
@@ -1666,6 +1692,31 @@ class AIAnalysisCoordinator:
                 _POST_RECOMMEND_NUDGE.format(san=st.recommended_san or "the move"),
             ))
         return False
+
+    def _after_truncation(
+        self, messages: list[Message], config: _LoopConfig, st: _LoopState, rnd: _Round,
+    ) -> bool:
+        """A round cut at its output-token cap with no tool call. True when a
+        nudge was injected for another round; False lets it exit as usual."""
+        st.truncations += 1
+        pick_pending = config.track_recommend and st.recommended_uci is None
+        if st.truncations == 1:
+            nudge = _TRUNCATED_NUDGE
+        elif (
+            st.truncations == 2 and pick_pending and not st.fallback
+            and self._play_out_record is not None
+            and self._play_out_record.any_played_out()
+        ):
+            st.fallback = True
+            self._turn_fallback = True
+            nudge = _TRUNCATED_FALLBACK_NUDGE
+        else:
+            log.info("output cap (%s): round %d truncated again; exiting", config.mode, rnd.index)
+            return False
+        log.info("output cap (%s): round %d truncated; nudging", config.mode, rnd.index)
+        st.force_tool_next = pick_pending
+        _inject_nudge(messages, rnd.chunks, nudge)
+        return True
 
     def _maybe_fall_back(
         self,
@@ -1755,6 +1806,8 @@ class AIAnalysisCoordinator:
                 )
             elif chunk.kind == "usage" and chunk.usage is not None:
                 await self._add_usage(chunk.usage)
+            elif chunk.kind == "truncated":
+                rnd.truncated = True
             elif chunk.kind == "tool_use":
                 # A call that can't share the round ends it here. (Providers
                 # order the round's usage chunk before any tool_use, so it
@@ -2051,9 +2104,10 @@ class AIAnalysisCoordinator:
                 # result: the red-team hold below is per-call policy.
                 st.last_call = (key, tool_output)
         # Hold the first un-red-teamed accept (one-shot; book move, fallback,
-        # a move recommend_move put in place of the model's, and one already
-        # accepted exempt) BEFORE any event/transcript sees the output, so
-        # the UI, the transcript, and the model all read the same result.
+        # a move recommend_move put in place of the model's or settled as
+        # final, and one already accepted exempt) BEFORE any event/transcript
+        # sees the output, so the UI, the transcript, and the model all read
+        # the same result.
         if (
             config.track_recommend
             and pending_tool.tool_name == RECOMMEND_MOVE_TOOL_NAME
@@ -2064,6 +2118,7 @@ class AIAnalysisCoordinator:
             and not st.red_team_nudge_sent
             and _is_accepted_recommend(tool_output)
             and not tool_output.get(REPLACED_KEY)
+            and not tool_output.get(FINAL_KEY)
             and tool_output["uci"] not in (config.book_move_uci, st.recommended_uci)
         ):
             st.red_team_nudge_sent = True

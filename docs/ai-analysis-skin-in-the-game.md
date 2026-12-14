@@ -150,7 +150,10 @@ against the engine and is scored on the result.
    the engine diverges). Server keeps one line per idea; the first call
    with a new idea starts from the live position; model ends an idea
    by stopping. A failed step (3) is not kept: the line stays where it
-   was, so the next call with that idea tries another move. At most
+   was, so the next call with that idea tries another move. A sacrifice
+   and the forcing moves after it are kept with a note instead: their
+   point shows past the step's depth, and the live recommend_move checks
+   a sacrifice at full depth. At most
    SV_AI_PLAY_OUT_MAX_MOVES (default 2) of the model's own moves per
    idea. Searches at SV_AI_PLAY_OUT_DEPTH (default 14): many per turn,
    so shallower than recommend_move's check, which stays the referee.
@@ -233,10 +236,13 @@ against the engine and is scored on the result.
    at SV_AI_PLAY_OUT_DEPTH. A reply counts only if sound: within
    SV_AI_PLAY_OUT_MARGIN of the opponent's best reply (MIN is noise at
    that depth), else the result says "unsound reply". Refuted = after a sound reply, the
-   aim is legal at none of the full horizon's moves, or its best
+   aim is legal at none of the full horizon's moves. An aim whose best
    attempt falls short of the PV's eval by more than
    SV_AI_PLAY_OUT_MARGIN (the branch and the PV root search different
-   depths at that node, so MIN would be noise). A PV that ends before
+   depths at that node, so MIN would be noise) is `weaker_aim`, not
+   refuted: the PV is engine-best for both sides, so falling short only
+   means the line's own moves are stronger, and the idea holds via
+   them. A PV that ends before
    the full horizon with the aim never legal is "untested", not
    refuted: the missing moves say nothing about the aim. The verifier
    tries another reply, and an untested result is not a tested reply.

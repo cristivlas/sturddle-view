@@ -38,7 +38,7 @@ class _FakeSearch:
 
     async def __call__(
         self, engine_launcher, board, limit, *,
-        bus, game_id, cancel_token, root_moves=None, settings_provider=None,
+        bus, game_id, cancel_token, root_moves=None, settings_provider=None, watch=None,
     ):
         self.calls += 1
         if cancel_token.cancelled:
