@@ -53,7 +53,6 @@ _RELATED_OPENINGS_CARD = (
 
 RELATED_OPENINGS_TOOL_SPEC = ToolSpec(
     name=RELATED_OPENINGS_TOOL_NAME,
-    read_only=True,
     description=(
         "Opening variations near the position under review -- the named "
         "lines that branch at or just before it, nearest first, each with "

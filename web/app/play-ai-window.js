@@ -760,8 +760,11 @@ export function appendAiThinking(text, roundIndex = 0) {
   withStickyBottom(() => {
     const entry = ensureRoundPanel(inst.body, roundIndex);
     // Drop leading whitespace until the first non-ws char arrives, so a
-    // model that opens with " \n" doesn't show an empty Thinking pane.
-    const out = entry.hasThinking ? text : text.replace(/^\s+/, "");
+    // model that opens with " \n" doesn't show an empty Thinking pane;
+    // trailing whitespace waits for more text, so the pane never ends blank.
+    const raw = entry.hasThinking ? (entry.thinkingWs ?? "") + text : text.replace(/^\s+/, "");
+    const out = raw.replace(/\s+$/, "");
+    entry.thinkingWs = raw.slice(out.length);
     if (!out) return;
     if (!entry.hasThinking) {
       entry.thinkingStartedAt = Date.now();

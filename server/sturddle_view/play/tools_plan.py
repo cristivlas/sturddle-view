@@ -25,7 +25,6 @@ _PLAN_KEY = "plan"
 
 PLAN_TOOL_SPEC = ToolSpec(
     name=PLAN_TOOL_NAME,
-    read_only=True,
     description=(
         "Strategic themes for the side to move in this kind of position "
         "(standing, phase, structure). Input for your ideas, not an answer: "

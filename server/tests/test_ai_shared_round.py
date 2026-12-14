@@ -1,10 +1,8 @@
-"""play_out steps of different ideas, and read-only calls, share a round.
+"""A round's tool calls all run, in order.
 
-Any other call ends its round and runs only as its first call; calls past
-the end were chosen before the result they depend on, so they are answered
-not_run, never dropped. A second step of one idea in the same round was
-chosen before its reply, so it is refused undispatched. All of a round's
-results go back in one message, tool_results first.
+A second step of one idea in the same round was chosen before its reply,
+so it is refused undispatched. All of a round's results go back in one
+message, tool_results first.
 """
 from __future__ import annotations
 
@@ -17,7 +15,8 @@ from sturddle_view.events import EventBus
 from sturddle_view.llm import ProviderChunk, ScriptedProvider, ToolRegistry, ToolSpec
 from sturddle_view.play.ai_analysis import (
     AIAnalysisCoordinator,
-    _NOT_RUN_ERROR,
+    _MOVE_FINAL_ERROR,
+    _ONE_PICK_PER_ROUND_ERROR,
     _ONE_STEP_PER_IDEA_ERROR,
     _harness_text,
     _tool_results_message,
@@ -39,9 +38,6 @@ def _step(tool_use_id: str, idea: str, move: str) -> ProviderChunk:
     return _call(tool_use_id, "play_out", idea=idea, move=move)
 
 
-_READ_ONLY = {"piece_at"}
-
-
 async def _run(rounds, outputs=None) -> tuple[ScriptedProvider, list[str], list]:
     """Run a turn over `rounds`; returns the provider, the tool names
     dispatched in order, and the emitted events. `outputs`: a tool's result
@@ -56,10 +52,7 @@ async def _run(rounds, outputs=None) -> tuple[ScriptedProvider, list[str], list]
 
     reg = ToolRegistry()
     for name in ("play_out", "piece_at", "top_moves", "recommend_move"):
-        spec = ToolSpec(
-            name=name, description=name, input_schema={"type": "object"},
-            read_only=name in _READ_ONLY,
-        )
+        spec = ToolSpec(name=name, description=name, input_schema={"type": "object"})
         reg.register(spec, tool(name))
     provider = ScriptedProvider(rounds=rounds)
     bus = EventBus()
@@ -126,65 +119,53 @@ async def test_second_step_of_one_idea_in_a_round_is_refused():
 
 
 @pytest.mark.asyncio
-async def test_call_after_steps_is_answered_not_run():
-    provider, dispatched, _events = await _run([
-        [_step("a", "e4 idea", "e4"), _call("r", "recommend_move", move="e4")],
-        _DONE,
-    ])
-    assert dispatched == ["play_out:e4"]
-    assert _sent_ids(provider) == ["a", "r"]
-    held = _results(provider)["r"]
-    assert held["error"] == _NOT_RUN_ERROR
-    assert "`play_out`" in held["detail"]
-
-
-@pytest.mark.asyncio
-async def test_round_ender_runs_first_and_holds_the_rest():
+async def test_every_call_of_a_round_runs_in_order():
     provider, dispatched, _events = await _run([
         [
             _call("t", "top_moves"), _step("a", "e4 idea", "e4"),
-            _call("p", "piece_at", square="e2"),
+            _call("p", "piece_at", square="e2"), _call("r", "recommend_move", move="e4"),
         ],
         _DONE,
     ])
-    assert dispatched == ["top_moves:None"]
-    assert _sent_ids(provider) == ["t", "a", "p"]
-    results = _results(provider)
-    assert results["a"]["error"] == results["p"]["error"] == _NOT_RUN_ERROR
+    assert dispatched == ["top_moves:None", "play_out:e4", "piece_at:None", "recommend_move:e4"]
+    assert _sent_ids(provider) == ["t", "a", "p", "r"]
+    assert list(_results(provider)) == ["t", "a", "p", "r"]
 
 
 @pytest.mark.asyncio
-async def test_read_only_calls_share_a_round():
+async def test_prose_after_a_call_is_skipped_thinking_kept():
+    # an inline call's made-up continuation: dropped; the calls around it run
     provider, dispatched, _events = await _run([
         [
-            _call("p", "piece_at", square="e2"), _step("a", "e4 idea", "e4"),
-            _call("q", "piece_at", square="d2"),
-        ],
-        _DONE,
-    ])
-    assert dispatched == ["piece_at:None", "play_out:e4", "piece_at:None"]
-    assert _sent_ids(provider) == ["p", "a", "q"]
-
-
-@pytest.mark.asyncio
-async def test_prose_past_the_round_end_ends_the_stream():
-    provider, _dispatched, _events = await _run([
-        [
-            _call("t", "top_moves"), _step("a", "e4 idea", "e4"),
+            _call("t", "top_moves"),
+            ProviderChunk(kind="thinking", text="weighing d4"),
             ProviderChunk(kind="text", text="After 1.e4 e5 White is better."),
             _step("b", "d4 idea", "d4"),
         ],
         _DONE,
     ])
+    assert dispatched == ["top_moves:None", "play_out:d4"]
     assistant = provider.last_call["messages"][1]
-    assert [b["type"] for b in assistant["content"]] == ["tool_use", "tool_use"]
-    assert _sent_ids(provider) == ["t", "a"]
+    assert "text" not in [b["type"] for b in assistant["content"]]
+    assert [b["id"] for b in assistant["content"] if b["type"] == "tool_use"] == ["t", "b"]
 
 
 @pytest.mark.asyncio
-async def test_held_call_beside_a_final_pick_is_not_run_not_refused():
-    # the pick turned final in this round: a call past its end was held,
-    # not sent after the move was final
+async def test_second_recommend_in_a_round_is_refused_and_not_cached():
+    provider, dispatched, _events = await _run([
+        [_call("r", "recommend_move", move="e4"), _call("s", "recommend_move", move="e4")],
+        [_call("u", "recommend_move", move="e4")],
+        _DONE,
+    ])
+    assert dispatched == ["recommend_move:e4"]
+    assert _results(provider)["s"]["error"] == _ONE_PICK_PER_ROUND_ERROR
+    # next round the same call is the first's dedup hit, never the refusal
+    later = json.loads(provider.last_call["messages"][4]["content"][0]["content"])
+    assert later == {"move": "e4"}
+
+
+@pytest.mark.asyncio
+async def test_call_after_a_final_pick_in_its_round_is_refused():
     final = {"ok": True, "uci": "e2e4", "san": "e4", FINAL_KEY: True}
     provider, dispatched, _events = await _run([
         [_call("r", "recommend_move", move="e4"), _call("p", "piece_at", square="e2")],
@@ -192,7 +173,9 @@ async def test_held_call_beside_a_final_pick_is_not_run_not_refused():
         _DONE,
     ], outputs={"recommend_move": final})
     assert dispatched == ["recommend_move:e4"]
-    assert _results(provider)["p"]["error"] == _NOT_RUN_ERROR
+    assert _results(provider)["p"]["error"] == _MOVE_FINAL_ERROR
+    # chosen before the pick turned final: no refusal round, the turn goes on
+    assert provider.stream_calls == 2
 
 
 def test_results_message_puts_every_tool_result_before_cards():

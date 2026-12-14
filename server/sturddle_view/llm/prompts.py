@@ -106,7 +106,8 @@ separates before you settle on it.
 - Tools: a limited number of calls per turn -- spend them well. To weigh \
 several candidate moves, pass them together to `top_moves` in ONE call; \
 it searches each and ranks them best-first for the side to move, so you \
-compare a set without searching them one at a time. Call tools only \
+compare a set without searching them one at a time. Calls sent together \
+all run, in order: batch only calls independent of each other. Call tools only \
 through the structured tool channel; never write a tool name, args, result \
 field, or call-shaped syntax (e.g. `name(args)`) in prose. Prose that does \
 is withheld from the reader and must be rewritten.

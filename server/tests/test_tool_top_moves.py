@@ -20,6 +20,7 @@ import pytest
 from sturddle_view.events import EVT_ENGINE_INFO, EventBus
 from sturddle_view.llm.cancel import CancelToken
 from sturddle_view.play.engine_supervisor import EngineSupervisor
+from sturddle_view.play import tools_engine
 from sturddle_view.play.tools_engine import (
     TOP_MOVES_MAX_N,
     _strip_move_prefix,
@@ -360,3 +361,50 @@ async def test_top_moves_hides_the_pv_from_the_model(tmp_path: Path):
         e.kind == EVT_ENGINE_INFO and e.payload.get("pv_uci") == ["e2e4", "e7e5"]
         for e in published
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False])
+async def test_top_moves_depth_capped_at_the_default_in_a_live_game(monkeypatch, live):
+    # live: the pick's final check searches deep, so the ranking doesn't
+    board = chess.Board()
+    depths: list = []
+
+    async def one_search(engine_launcher, board, limit, *, root_moves=None, **kw):
+        depths.append(limit.depth)
+        return {"depth": limit.depth, "score": None, "pv": list(root_moves or [])[:1]}, False
+
+    monkeypatch.setattr(tools_engine, "_run_one_search", one_search)
+    cache = tools_engine.SearchCache(live_root_provider=lambda: board if live else None)
+    tool = make_top_moves_tool(
+        lambda: None, bus=EventBus(), board_provider=lambda: board,
+        search_cache=cache, multipv_max_provider=lambda: 1,
+    )
+    deep = tools_engine._DEFAULT_TOP_MOVES_DEPTH + 6
+    out = await tool({"moves": ["e4", "d4"], "depth": deep}, cancel_token=CancelToken())
+    want = tools_engine._DEFAULT_TOP_MOVES_DEPTH if live else deep
+    assert out["limits_used"]["depth"] == want
+    assert set(depths) == {want}
+    assert ("note" in out["limits_used"]) == live
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False])
+async def test_analyze_depth_capped_at_the_default_in_a_live_game(monkeypatch, live):
+    # past positions keep their depth; live, the final check searches deep
+    board = chess.Board()
+    depths: list = []
+
+    async def one_search(engine_launcher, board, limit, *, root_moves=None, **kw):
+        depths.append(limit.depth)
+        return {"depth": limit.depth, "score": None, "pv": []}, False
+
+    monkeypatch.setattr(tools_engine, "_run_one_search", one_search)
+    cache = tools_engine.SearchCache(live_root_provider=lambda: board if live else None)
+    tool = tools_engine.make_analyze_tool(lambda: None, bus=EventBus(), search_cache=cache)
+    deep = tools_engine.SEARCH_DEPTH + 6
+    out = await tool({"fen": board.fen(), "depth": deep}, cancel_token=CancelToken())
+    want = tools_engine.SEARCH_DEPTH if live else deep
+    assert out["limits_used"]["depth"] == want
+    assert depths == [want]
+    assert ("note" in out["limits_used"]) == live

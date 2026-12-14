@@ -10,6 +10,9 @@ Per spec sec. Architecture: one throwaway engine per analyze call (pool
 later if perf demands). Hard caps live as named consts + SV_ env vars
 (no magic numbers); out-of-range requests are clamped, not rejected,
 so the agent never stalls on a guardrail.
+
+Tuned and live-tested: see "Stability" in docs/ai-analysis-spec.md before
+changing the round loop or the final check.
 """
 from __future__ import annotations
 
@@ -178,10 +181,11 @@ TOP_MOVES_MAX_N = env_int("SV_AI_TOP_MOVES_MAX_N", _DEFAULT_TOP_MOVES_MAX_N)
 # model-supplied list capped at TOP_MOVES_MAX_N, worst-case cost is
 # bounded and shallower defaults were producing weak candidate ranking.
 _DEFAULT_TOP_MOVES_DEPTH = SEARCH_DEPTH
-# A top_moves search cut short once one candidate was clearly ahead.
-_TOP_MOVES_STOPPED_NOTE = (
-    "stopped at depth {reached} of {depth}: the order held clearly at the "
-    "last depths; a ranking, not the final check"
+
+# A live search request cut to the default depth.
+_LIVE_DEPTH_NOTE = (
+    "live game: searched at the default depth; the final check of the "
+    "recommended move searches deeper"
 )
 
 # MultiPV: analyze's optional `lines` arg and top_moves' one-search batch
@@ -443,7 +447,6 @@ _PIECE_AT_CARD = (
 
 PIECE_AT_TOOL_SPEC = ToolSpec(
     name=PIECE_AT_TOOL_NAME,
-    read_only=True,
     description=(
         "Piece on a square, or null. Reads the live position by default; "
         "pass `fen` to read any position. Call before naming any "
@@ -475,7 +478,6 @@ _VALIDATE_MOVE_CARD = (
 
 VALIDATE_MOVE_TOOL_SPEC = ToolSpec(
     name=VALIDATE_MOVE_TOOL_NAME,
-    read_only=True,
     description=(
         "Check if a move (UCI or SAN) is legal in the live position. "
         "Call before naming any move as playable in the current "
@@ -542,7 +544,6 @@ _MATERIAL_PIECE_TYPES = (
 
 MATERIAL_TOOL_SPEC = ToolSpec(
     name=MATERIAL_TOOL_NAME,
-    read_only=True,
     description=(
         "Ground a material claim with exact piece counts before stating "
         "it. Returns per-color counts keyed by piece name (pawn, knight, "
@@ -555,7 +556,6 @@ MATERIAL_TOOL_SPEC = ToolSpec(
 
 TACTICS_TOOL_SPEC = ToolSpec(
     name=TACTICS_TOOL_NAME,
-    read_only=True,
     description=(
         "Pins and forks actually on the board, both colors. Pins are to "
         "the king or queen only. Call before writing 'pin', 'pinned', "
@@ -589,23 +589,32 @@ def _parse_fen_arg(input_: dict) -> tuple[chess.Board | None, dict | None]:
 
 
 def _depth_limit(
-    input_: dict, default_depth: int, max_depth: int,
+    input_: dict, default_depth: int, max_depth: int, *, live: bool = False,
 ) -> tuple[chess.engine.Limit, dict]:
     """Build a depth-only chess.engine.Limit from the agent's requested
     depth (clamped to `max_depth`), falling back to `default_depth`. Returns
     the Limit and a dict echoing the effective depth (tool output + test
-    assertions). Time limits are intentionally not supported: a timer that
+    assertions). `live`: a live game, where the pick's final check searches
+    deep -- clamped to `default_depth` too, and the echo says so when that
+    cut a request. Time limits are intentionally not supported: a timer that
     fires before the depth is reached makes the bestmove non-deterministic,
     which flips the pick on near-equal candidates."""
+    if live:
+        max_depth = min(default_depth, max_depth)
     raw_depth = input_.get(_DEPTH_KEY)
+    asked = None
     if raw_depth is not None:
         try:
-            depth = max(min(MIN_DEPTH, max_depth), min(int(raw_depth), max_depth))
+            asked = int(raw_depth)
+            depth = max(min(MIN_DEPTH, max_depth), min(asked, max_depth))
         except (TypeError, ValueError):
             depth = default_depth
     else:
         depth = default_depth
-    return chess.engine.Limit(depth=depth), {_DEPTH_KEY: depth}
+    used = {_DEPTH_KEY: depth}
+    if live and asked is not None and asked > depth:
+        used[_NOTE_KEY] = _LIVE_DEPTH_NOTE
+    return chess.engine.Limit(depth=depth), used
 
 
 def _score_to_cp(score: chess.engine.PovScore | None) -> dict:
@@ -763,6 +772,10 @@ class SearchCache:
     def _settled_lines(self, board: chess.Board) -> list[chess.engine.InfoDict] | None:
         return self._settled.get(board.epd()) if self.is_live_root(board) else None
 
+    def live(self) -> bool:
+        """A live game's position is under analysis."""
+        return self._live_root is not None and self._live_root() is not None
+
     def is_live_root(self, board: chess.Board) -> bool:
         root = self._live_root() if self._live_root is not None else None
         return root is not None and root.epd() == board.epd()
@@ -778,24 +791,6 @@ class SearchCache:
             return None
         top = depth if known is not None else _max_depth(settings_provider)
         return _SettleWatch(board, _settle_floor(top, settings_provider), known)
-
-    def _ranking_watch(
-        self, board: chess.Board, root_moves: list[chess.Move], multipv: int, depth: int,
-        settings_provider: SettingsProvider | None,
-    ) -> _SettleWatch | None:
-        """A watch for a search of a candidate set (top_moves): stops once one
-        candidate is clearly ahead, as the settle watch does, but never at a
-        depth below the default or one a search of the same set already
-        reached; none at or below the default depth. Its stop only cuts the
-        ranking short: the result is never the settled pick."""
-        if depth <= _DEFAULT_TOP_MOVES_DEPTH or multipv < _MIN_LINES or not self.is_live_root(board):
-            return None
-        cached = self._lines.get((self._key(board, root_moves), multipv))
-        floor = max(
-            _settle_floor(depth, settings_provider), _DEFAULT_TOP_MOVES_DEPTH,
-            cached[0] + 1 if cached is not None else 0,
-        )
-        return _SettleWatch(board, floor)
 
     def known(
         self, board: chess.Board, move: chess.Move, depth: int, *, stable: bool = True,
@@ -942,14 +937,11 @@ class SearchCache:
         root_moves: list[chess.Move] | None = None,
         settings_provider: SettingsProvider | None = None,
         known: chess.engine.InfoDict | None = None,
-        stop_early: bool = False,
     ) -> tuple[list[chess.engine.InfoDict], bool]:
         """get_or_search for a `multipv`-line search; returns the ranked
         lines, best first (see _run_lines_search). Refuted moves asked for
         by name come last. `known`: a deeper search of one move alone; the
-        search stops once that move is clearly ahead of every other.
-        `stop_early`: a search of `root_moves` stops once one is clearly
-        ahead (see _ranking_watch); its lines are cached as deep as it went."""
+        search stops once that move is clearly ahead of every other."""
         whole = root_moves is None
         settled = self._settled_lines(board) if whole else None
         if settled is not None:
@@ -961,14 +953,10 @@ class SearchCache:
             return named, False
         if whole and self._unrefuted_lines(board, multipv, limit.depth or 0):
             root_moves = None
-        if whole:
-            watch = self._settle_watch(board, multipv, limit.depth or 0, settings_provider, known)
-        elif stop_early:
-            watch = self._ranking_watch(
-                board, root_moves, multipv, limit.depth or 0, settings_provider,
-            )
-        else:
-            watch = None
+        watch = (
+            self._settle_watch(board, multipv, limit.depth or 0, settings_provider, known)
+            if whole else None
+        )
         lines, cancelled = await self._get_or_run(
             self._lines, (self._key(board, root_moves), multipv), limit,
             lambda lim: _run_lines_search(
@@ -982,7 +970,7 @@ class SearchCache:
         )
         if not cancelled:
             self._keep_lines(board, root_moves, lines)
-            if whole and watch is not None and watch.lines is not None:
+            if watch is not None and watch.lines is not None:
                 log.info("settled %s", board.san(_best_move(watch.lines[0])))
                 self._settled[board.epd()] = watch.lines
         return lines + named, cancelled
@@ -1105,10 +1093,11 @@ class _SettleWatch:
 
 class _TrailWatch:
     """Asked after each info of a search of one move alone: True once the
-    move has trailed `best` (the best other line, from another search) by a
-    blunder's worth (_is_blunder_drop) at its last SETTLE_STABLE depths from
-    `min_depth`, which stops the search; `info` then holds the move's line.
-    A depth's latest exact info stands for it."""
+    move has trailed `best` (the best other line, from another search) by
+    more than RECOMMEND_MARGIN_CP (_is_dominated: it is swapped or rejected
+    either way) at its last SETTLE_STABLE depths from `min_depth`, which
+    stops the search; `info` then holds the move's line. A depth's latest
+    exact info stands for it."""
 
     def __init__(self, board: chess.Board, best: chess.engine.InfoDict, min_depth: int) -> None:
         self._board = board
@@ -1124,7 +1113,7 @@ class _TrailWatch:
             return False
         depth = info[_DEPTH_KEY]
         turn = self._board.turn
-        trailing = _is_blunder_drop(self._best.get(_SCORE_KEY), info.get(_SCORE_KEY), turn)
+        trailing = _is_dominated(info[_PV_KEY][0], self._best, info, turn, RECOMMEND_MARGIN_CP)
         if self._depths and depth == self._depths[-1]:
             self._trailing[-1] = trailing
         elif not self._depths or depth > self._depths[-1]:
@@ -1137,7 +1126,7 @@ class _TrailWatch:
         if depth < self._min_depth or len(recent) < SETTLE_STABLE or not all(recent):
             return False
         log.info(
-            "trail watch: stop at depth %d, %s %s trails %s %s by a blunder",
+            "trail watch: stop at depth %d, %s %s trails %s %s",
             depth, self._board.san(last[_PV_KEY][0]), _pov_text(last, turn),
             self._board.san(self._best[_PV_KEY][0]), _pov_text(self._best, turn),
         )
@@ -1321,7 +1310,7 @@ def make_analyze_tool(
             return err
 
         limit, limits_used = _depth_limit(
-            input_, SEARCH_DEPTH, _max_depth(settings_provider)
+            input_, SEARCH_DEPTH, _max_depth(settings_provider), live=cache.live(),
         )
 
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
@@ -1523,7 +1512,8 @@ def make_top_moves_tool(
                 parsed.append(move)
 
         limit, limits_used = _depth_limit(
-            input_, _DEFAULT_TOP_MOVES_DEPTH, _max_depth(settings_provider)
+            input_, _DEFAULT_TOP_MOVES_DEPTH, _max_depth(settings_provider),
+            live=cache.is_live_root(board),
         )
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
         await _publish_search_start(bus, game_id)
@@ -1534,21 +1524,16 @@ def make_top_moves_tool(
             settings_provider=settings_provider,
         )
         cancelled_any = False
-        stopped: str | None = None
         batched: dict[chess.Move, chess.engine.InfoDict] = {}
         n_lines = min(len(parsed), _multipv_max(multipv_max_provider))
         if n_lines >= _MIN_LINES:
             try:
                 lines, cancelled_any = await cache.get_or_search_lines(
-                    engine_launcher, board, limit, n_lines, root_moves=parsed,
-                    stop_early=True, **search_kw,
+                    engine_launcher, board, limit, n_lines, root_moves=parsed, **search_kw,
                 )
             except _SearchError as err:
                 return tool_error(err.kind, err.detail)
             batched = {info[_PV_KEY][0]: info for info in lines if info.get(_PV_KEY)}
-            reached = min((info.get(_DEPTH_KEY) or 0 for info in batched.values()), default=0)
-            if batched and not cancelled_any and reached < (limit.depth or 0):
-                stopped = _TOP_MOVES_STOPPED_NOTE.format(reached=reached, depth=limit.depth)
         # Kept even when the batch was cancelled, like per-move results.
         entries = [_candidate_entry(board, m, batched[m]) for m in parsed if m in batched]
         fresh_panel = bool(batched)
@@ -1591,8 +1576,6 @@ def make_top_moves_tool(
             out["errors"] = errors
         if truncated:
             out[_TRUNCATED_KEY] = True
-        if stopped is not None:
-            out[_NOTE_KEY] = stopped
         if cancelled_any:
             out[_CANCELLED_KEY] = True
         return out
@@ -1716,7 +1699,6 @@ _REPORT_LINE_CARD = (
 
 REPORT_LINE_TOOL_SPEC = ToolSpec(
     name=REPORT_LINE_TOOL_NAME,
-    read_only=True,
     description=(
         "Confirm a continuation (sequence of moves) is legal in order, so "
         "you can discuss it in prose. Replays the moves from the live "
@@ -2531,9 +2513,11 @@ def make_recommend_move_tool(
                     return settled_pick(settled)
                 top = [i for i in lines if i.get(_PV_KEY)]
                 best = top[0][_PV_KEY][0] if top else None
-                # a search of the move alone, at any depth, rating it above the
-                # best: the move gets its own search instead of the swap
-                alone = cache.known(board, parsed, 0, stable=False)
+                # a search of the move alone, as deep as these lines, rating it
+                # above the best: the move gets its own search instead of the
+                # swap (a shallower one never overrules them)
+                lines_depth = (top[0].get(_DEPTH_KEY) or depth) if top else depth
+                alone = cache.known(board, parsed, lines_depth, stable=False)
                 alone_cp = _mover_cp(alone.get(_SCORE_KEY), board.turn) if alone else None
                 top_cp = _mover_cp(top[0].get(_SCORE_KEY), board.turn) if top else None
                 if (

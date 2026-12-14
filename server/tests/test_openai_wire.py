@@ -390,7 +390,7 @@ def test_messages_without_provider_output_translate_block_by_block():
 
 
 def test_provider_output_replays_round_whole():
-    # Every call of the round is answered (run or not_run), so the output
+    # Every call of the round runs and is answered, so the output
     # goes back as it came, reasoning items in place.
     output = [
         {"type": "reasoning", "id": "rs_1", "encrypted_content": "enc"},
