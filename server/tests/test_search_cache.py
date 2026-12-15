@@ -173,3 +173,39 @@ async def test_cancelled_search_not_cached(_patched):
     # A fresh request for the same key must run the search (not cached).
     await _search(cache, board, 6)
     assert _patched.calls == 2
+
+
+
+def _info(board, san, cp, depth, rank):
+    return {
+        "pv": [board.parse_san(san)], "depth": depth, "multipv": rank,
+        "score": chess.engine.PovScore(chess.engine.Cp(cp), chess.WHITE),
+    }
+
+def _feed_trail(watch, board, san, cps, first_depth):
+    """Feed `san`'s solo search one exact info per depth; the depth it
+    stopped at, or None."""
+    for depth, cp in enumerate(cps, start=first_depth):
+        if watch(_info(board, san, cp, depth, 1)):
+            return depth
+    return None
+
+
+def test_trail_watch_stops_once_the_move_trails_by_the_margin():
+    board = chess.Board()
+    best = _info(board, "d4", 0, 30, 1)
+    margin = tools_engine.RECOMMEND_MARGIN_CP
+    watch = tools_engine._TrailWatch(board, best, 28)
+    # trailing from depth 26 on; no stop before the floor, then two depths in a row
+    stopped = _feed_trail(watch, board, "e4", [-(margin + 30)] * 6, 26)
+    assert stopped == 28
+    assert watch.info["depth"] == 28
+
+
+def test_trail_watch_runs_on_while_the_move_is_within_the_margin():
+    board = chess.Board()
+    best = _info(board, "d4", 0, 30, 1)
+    margin = tools_engine.RECOMMEND_MARGIN_CP
+    watch = tools_engine._TrailWatch(board, best, 28)
+    assert _feed_trail(watch, board, "e4", [-(margin - 5)] * 8, 26) is None
+    assert watch.info is None

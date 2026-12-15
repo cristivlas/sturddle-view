@@ -304,9 +304,13 @@ async def stream_openai_compat(
     token limit (finish_reason "length"); None lets such a round end normally.
     """
     # Per-line accumulator for tool_call deltas: id+name arrive once near
-    # the start, arguments stream as a concatenated string. Indexed by
-    # `index` field in the OpenAI delta protocol.
-    tool_call_buf: dict[int, dict] = {}
+    # the start, arguments stream as a concatenated string. Keyed by the
+    # delta's `index` (OpenAI protocol); Gemini sends each call whole with
+    # an id and no index, so a new id opens a new call there, and an
+    # index-less delta without one continues the last call. Insertion order
+    # is the calls' order.
+    tool_call_buf: dict[object, dict] = {}
+    last_key: object = 0
     # Usage off the final chunk (servers send it when the request opts in
     # via stream_options.include_usage; some send it regardless). Last
     # non-empty payload wins.
@@ -352,7 +356,12 @@ async def stream_openai_compat(
                     yield ProviderChunk(kind="thinking", text=scrubbed)
             tc_deltas = delta.get("tool_calls") or []
             for tcd in tc_deltas:
-                idx = tcd.get("index", 0)
+                idx, call_id = tcd.get("index"), tcd.get("id")
+                if idx is None:
+                    idx = last_key
+                    if call_id and (tool_call_buf.get(idx) or {}).get("id") not in (None, "", call_id):
+                        idx = call_id
+                last_key = idx
                 slot = tool_call_buf.setdefault(idx, {
                     "id": "",
                     "type": "function",
@@ -367,7 +376,7 @@ async def stream_openai_compat(
                     slot["function"]["arguments"] += fn["arguments"]
                 # Gemini rides the thought_signature on the tool_call's
                 # extra_content; keep the first non-empty one we see for
-                # this index (it arrives once, near the start).
+                # this call (it arrives once, near the start).
                 sig = _read_gemini_signature(tcd)
                 if sig and not _read_gemini_signature(slot):
                     slot.update(_gemini_signature_block(sig))
@@ -383,8 +392,7 @@ async def stream_openai_compat(
         yield ProviderChunk(kind="thinking", text=reason_tail)
 
     # Usage before tool_use -- same ordering contract as the Anthropic
-    # provider: the coordinator stops consuming at the first tool_use, so
-    # the usage chunk must precede it.
+    # provider: a round's tool calls come last.
     usage = usage_with_cached(
         usage_raw, input_key="prompt_tokens", output_key="completion_tokens",
     )
@@ -396,8 +404,8 @@ async def stream_openai_compat(
     # Emit accumulated tool_calls (if any) AFTER text streaming completes
     # -- matches Anthropic's "text first, tool_use last" ordering that the
     # coordinator's round_chunks reassembly expects.
-    for idx in sorted(tool_call_buf.keys()):
-        yield openai_tool_call_to_provider_chunk(tool_call_buf[idx])
+    for call in tool_call_buf.values():
+        yield openai_tool_call_to_provider_chunk(call)
 
 
 def usage_with_cached(

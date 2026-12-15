@@ -459,3 +459,51 @@ async def test_fallback_with_nothing_played_out_still_rejects(monkeypatch):
     )
     assert out["error"] == "recommendation_rejected", out
     assert searches == []
+
+
+def _final_check(monkeypatch, solo_depth: int | None, solo_cp: int):
+    """A live final check whose 2-line search leaves e4 out (d4, c4 at 0);
+    `solo_depth`: a search of e4 alone already cached at that depth, rating
+    it `solo_cp`. Returns the tool and the solo searches it runs."""
+    board = chess.Board()
+    cache = tools_engine.SearchCache(live_root_provider=lambda: board)
+    solos: list = []
+
+    async def lines_search(engine_launcher, board, limit, multipv, **kw):
+        return [
+            {"depth": limit.depth, "score": _cp(0), "pv": [chess.Move.from_uci(u)], "multipv": i}
+            for i, u in ((1, "d2d4"), (2, "c2c4"))
+        ], False
+
+    async def one_search(engine_launcher, board, limit, *, root_moves=None, **kw):
+        solos.append(limit.depth)
+        return {"depth": limit.depth, "score": _cp(solo_cp), "pv": list(root_moves or [])[:1]}, False
+
+    monkeypatch.setattr(tools_engine, "_run_lines_search", lines_search)
+    monkeypatch.setattr(tools_engine, "_run_one_search", one_search)
+    if solo_depth is not None:
+        cache._entries[cache._key(board, [chess.Move.from_uci("e2e4")])] = (
+            solo_depth, {"depth": solo_depth, "score": _cp(solo_cp), "pv": [chess.Move.from_uci("e2e4")]},
+        )
+    tool = make_recommend_move_tool(
+        lambda: None, bus=EventBus(), board_provider=lambda: board,
+        search_cache=cache, live_provider=lambda: True,
+    )
+    return tool, solos
+
+
+@pytest.mark.asyncio
+async def test_final_check_swaps_a_move_outside_the_top_lines_without_its_own_search(monkeypatch):
+    # a shallower solo search rating e4 above the lines never overrules them
+    tool, solos = _final_check(monkeypatch, solo_depth=20, solo_cp=150)
+    out = await tool({"move": "e4"}, cancel_token=CancelToken())
+    assert out["ok"] and out["san"] == "d4" and out.get("replaced")
+    assert solos == []
+
+
+@pytest.mark.asyncio
+async def test_final_check_searches_a_move_a_deep_solo_search_rates_above_the_lines(monkeypatch):
+    max_depth = tools_engine._max_depth(None)
+    tool, _solos = _final_check(monkeypatch, solo_depth=max_depth, solo_cp=150)
+    out = await tool({"move": "e4"}, cancel_token=CancelToken())
+    assert out["ok"] and out["san"] == "e4"

@@ -161,7 +161,7 @@ against the engine and is scored on the result.
    recommend_move never takes a blunder (see Blunder check below).
    One search per ply (the post-move search yields the reply, the
    post-reply search the next eval-before). Ideas are independent, so
-   steps of different ideas can share a round. This is the "skin in the game": the idea is
+   steps of different ideas can go out together. This is the "skin in the game": the idea is
    played, not asserted.
 3. Scoring. A step's drop is the eval before the model's move minus
    the eval after it, from the moving side's POV, so a failure is pinned to the

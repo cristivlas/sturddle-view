@@ -1,9 +1,8 @@
-"""play_out steps of different ideas share a round (skin-in-the-game item 2).
+"""A round's tool calls all run, in order.
 
-Any other call still ends its round; a call that can't join stays unsent,
-as when every round carried one call. A second step of one idea in the same
-round was chosen before its reply, so it is refused undispatched. All of a
-round's results go back in one message, tool_results first.
+A second step of one idea in the same round was chosen before its reply,
+so it is refused undispatched. All of a round's results go back in one
+message, tool_results first.
 """
 from __future__ import annotations
 
@@ -16,10 +15,13 @@ from sturddle_view.events import EventBus
 from sturddle_view.llm import ProviderChunk, ScriptedProvider, ToolRegistry, ToolSpec
 from sturddle_view.play.ai_analysis import (
     AIAnalysisCoordinator,
+    _MOVE_FINAL_ERROR,
+    _ONE_PICK_PER_ROUND_ERROR,
     _ONE_STEP_PER_IDEA_ERROR,
     _harness_text,
     _tool_results_message,
 )
+from sturddle_view.play.tools_engine import FINAL_KEY
 
 
 _TURN_CONTEXT = f"Current position (FEN): {chess.STARTING_FEN}\nSide to move: white\n"
@@ -36,19 +38,20 @@ def _step(tool_use_id: str, idea: str, move: str) -> ProviderChunk:
     return _call(tool_use_id, "play_out", idea=idea, move=move)
 
 
-async def _run(rounds) -> tuple[ScriptedProvider, list[str], list]:
+async def _run(rounds, outputs=None) -> tuple[ScriptedProvider, list[str], list]:
     """Run a turn over `rounds`; returns the provider, the tool names
-    dispatched in order, and the emitted events."""
+    dispatched in order, and the emitted events. `outputs`: a tool's result
+    by name, else {"move": ...}."""
     dispatched: list[str] = []
 
     def tool(name: str):
         async def fn(input_, *, cancel_token):
             dispatched.append(f"{name}:{input_.get('move')}")
-            return {"move": input_.get("move")}
+            return (outputs or {}).get(name) or {"move": input_.get("move")}
         return fn
 
     reg = ToolRegistry()
-    for name in ("play_out", "piece_at", "recommend_move"):
+    for name in ("play_out", "piece_at", "top_moves", "recommend_move"):
         spec = ToolSpec(name=name, description=name, input_schema={"type": "object"})
         reg.register(spec, tool(name))
     provider = ScriptedProvider(rounds=rounds)
@@ -68,6 +71,18 @@ async def _run(rounds) -> tuple[ScriptedProvider, list[str], list]:
 
 def _results_message(provider: ScriptedProvider) -> dict:
     return provider.last_call["messages"][2]
+
+
+def _results(provider: ScriptedProvider) -> dict[str, dict]:
+    return {
+        b["tool_use_id"]: json.loads(b["content"])
+        for b in _results_message(provider)["content"] if b["type"] == "tool_result"
+    }
+
+
+def _sent_ids(provider: ScriptedProvider) -> list[str]:
+    assistant = provider.last_call["messages"][1]
+    return [b["id"] for b in assistant["content"] if b["type"] == "tool_use"]
 
 
 @pytest.mark.asyncio
@@ -104,25 +119,63 @@ async def test_second_step_of_one_idea_in_a_round_is_refused():
 
 
 @pytest.mark.asyncio
-async def test_other_call_after_steps_stays_unsent():
+async def test_every_call_of_a_round_runs_in_order():
     provider, dispatched, _events = await _run([
-        [_step("a", "e4 idea", "e4"), _call("r", "recommend_move", move="e4")],
+        [
+            _call("t", "top_moves"), _step("a", "e4 idea", "e4"),
+            _call("p", "piece_at", square="e2"), _call("r", "recommend_move", move="e4"),
+        ],
         _DONE,
     ])
-    assert dispatched == ["play_out:e4"]
-    assistant = provider.last_call["messages"][1]
-    assert [b["id"] for b in assistant["content"] if b["type"] == "tool_use"] == ["a"]
+    assert dispatched == ["top_moves:None", "play_out:e4", "piece_at:None", "recommend_move:e4"]
+    assert _sent_ids(provider) == ["t", "a", "p", "r"]
+    assert list(_results(provider)) == ["t", "a", "p", "r"]
 
 
 @pytest.mark.asyncio
-async def test_other_call_still_ends_its_round():
+async def test_prose_after_a_call_is_skipped_thinking_kept():
+    # an inline call's made-up continuation: dropped; the calls around it run
     provider, dispatched, _events = await _run([
-        [_call("p", "piece_at", square="e2"), _step("a", "e4 idea", "e4")],
+        [
+            _call("t", "top_moves"),
+            ProviderChunk(kind="thinking", text="weighing d4"),
+            ProviderChunk(kind="text", text="After 1.e4 e5 White is better."),
+            _step("b", "d4 idea", "d4"),
+        ],
         _DONE,
     ])
-    assert dispatched == ["piece_at:None"]
+    assert dispatched == ["top_moves:None", "play_out:d4"]
     assistant = provider.last_call["messages"][1]
-    assert [b["id"] for b in assistant["content"] if b["type"] == "tool_use"] == ["p"]
+    assert "text" not in [b["type"] for b in assistant["content"]]
+    assert [b["id"] for b in assistant["content"] if b["type"] == "tool_use"] == ["t", "b"]
+
+
+@pytest.mark.asyncio
+async def test_second_recommend_in_a_round_is_refused_and_not_cached():
+    provider, dispatched, _events = await _run([
+        [_call("r", "recommend_move", move="e4"), _call("s", "recommend_move", move="e4")],
+        [_call("u", "recommend_move", move="e4")],
+        _DONE,
+    ])
+    assert dispatched == ["recommend_move:e4"]
+    assert _results(provider)["s"]["error"] == _ONE_PICK_PER_ROUND_ERROR
+    # next round the same call is the first's dedup hit, never the refusal
+    later = json.loads(provider.last_call["messages"][4]["content"][0]["content"])
+    assert later == {"move": "e4"}
+
+
+@pytest.mark.asyncio
+async def test_call_after_a_final_pick_in_its_round_is_refused():
+    final = {"ok": True, "uci": "e2e4", "san": "e4", FINAL_KEY: True}
+    provider, dispatched, _events = await _run([
+        [_call("r", "recommend_move", move="e4"), _call("p", "piece_at", square="e2")],
+        _DONE,
+        _DONE,
+    ], outputs={"recommend_move": final})
+    assert dispatched == ["recommend_move:e4"]
+    assert _results(provider)["p"]["error"] == _MOVE_FINAL_ERROR
+    # chosen before the pick turned final: no refusal round, the turn goes on
+    assert provider.stream_calls == 2
 
 
 def test_results_message_puts_every_tool_result_before_cards():

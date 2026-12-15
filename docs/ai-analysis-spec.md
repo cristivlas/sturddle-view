@@ -9,6 +9,17 @@ Add an AI agent that produces prose commentary alongside existing engine
 output. Agent consumes engine eval/PV/depth and authors human-readable
 analysis. Engine numbers remain the source of truth; AI is the narration.
 
+## Stability
+
+The agent loop and the engine checks are tuned against live tests across
+providers (hosted and local) and are fairly stable. The balance is
+delicate: time, tokens, pick quality, past-position depth and help for
+weak local models all trade against each other. Changes to the round
+loop (`ai_analysis.py`), the final check, depth caps and early stops
+(`tools_engine.py`) or the shared prompt need the maintainer's approval,
+a clear understanding of how those parts interact, and a live test.
+Nothing that works today may regress.
+
 ## Scope
 
 Three trigger paths:
@@ -64,10 +75,14 @@ multi-turn assembly; the provider knows nothing about tool execution.
 Round body, in order:
 1. Stream chunks from the provider (`text`, `thinking`, `tool_use`).
 2. Publish `text` deltas as `ai_info` events, `thinking` as
-   `ai_thinking`. A `tool_use` chunk ends the round, except that
-   `play_out` steps of different ideas may share one (dispatched in
-   order, one step per idea, results in one message); a call that can't
-   join stays unsent.
+   `ai_thinking`. Every `tool_use` of the response runs, in order, its
+   result in one message. Chosen before an earlier call's result, a
+   second step of one idea (`one_step_per_idea`) or a second
+   `recommend_move` (`one_pick_per_round`) in a round is refused; so is
+   any call after a final pick, but one in the round the pick turned
+   final doesn't count as a refusal round. Providers send calls last, so
+   text after a call (an inline call's made-up continuation) is skipped;
+   thinking is kept.
 3. Decide exit / continuation:
    - Clean round (no tool_use) -> break. Natural end of turn, unless the
      completeness nudge fires: with no accepted `recommend_move` yet, the
@@ -263,7 +278,9 @@ promotion) or a sacrifice (it gives material up on its square: what it
 is for shows late); a lower depth stands only for a forcing move. The
 blunder check and the dominance check share one 2-line MultiPV search
 (the move searched alone only when it isn't in the lines). At max depth
-a stronger move beats the pick at any margin and becomes the
+a pick outside the lines is swapped at once, with no search of its own,
+unless a search of it alone at least as deep rates it above them; a
+stronger move beats the pick at any margin and becomes the
 recommendation (`replaced`, unless it repeats while ahead), its line
 returned for the model to cite as if played out. Final picks (`final`)
 end the turn's tool use: further calls are refused and the model
@@ -278,9 +295,10 @@ model's or in its place, with no gate or further search, and `analyze`
 says so. When the recommended move already has a deeper, stable search
 of its own, the 2-line check stops once every other move trails it by
 the gap (its depth measured from the check's). At max depth the search
-of a move alone stops once it trails the best other move by a blunder
-for the same number of depths (not for a sacrifice, nor a move whose
-searches disagreed). Two same-depth searches of one move that disagree
+of a move alone stops once it trails the best other move by more than
+`SV_AI_RECOMMEND_MARGIN` for the same number of depths -- it is swapped
+or rejected either way (not for a sacrifice, nor a move whose searches
+disagreed). Two same-depth searches of one move that disagree
 by the gap mark it unstable: its next search goes
 `SV_AI_UNSTABLE_EXTRA_DEPTH` plies deeper, and it can't settle a pick.
 
@@ -310,7 +328,9 @@ engine's own pick.
   a timer firing before the depth completes makes the bestmove
   non-deterministic on near-equal candidates. `lines`: ranked MultiPV
   lines, capped by Lines and the engine's MultiPV max; offered only when
-  the cap >= 2. SHIPPED.
+  the cap >= 2. In a live game a request is capped at
+  `SV_AI_SEARCH_DEPTH` (the pick's final check searches deep), and
+  `limits_used.note` says so; past positions keep the max. SHIPPED.
 - `validate_move(move)` - legality check for UCI or SAN move strings
   against the live position. Tool card asks the model to pre-check
   before naming a move as playable. SHIPPED.
@@ -321,7 +341,8 @@ engine's own pick.
   candidate moves in the live position. Operates on the live board via
   `board_provider` (no FEN input). Uses UCI `searchmoves` (python-chess
   `root_moves` kwarg). MultiPV engine: one search for all candidates
-  (ignores Lines); otherwise one search each. SHIPPED.
+  (ignores Lines); otherwise one search each. Capped at
+  `SV_AI_SEARCH_DEPTH` in a live game, as `analyze` is. SHIPPED.
 - `report_line(moves)` - pure legality replay of a SAN/UCI continuation
   (no engine); grounds any line the narrator names before naming it.
   Capped at `SV_AI_REPORT_LINE_MAX_PLIES`. SHIPPED.
@@ -330,7 +351,7 @@ engine's own pick.
   `SV_AI_PLAY_OUT_MARGIN` fails and is not kept, except a sacrifice and
   the forcing moves after it (searched deeper, kept with a note; never a
   step into mate). Steps of different ideas
-  share a round; a second step of one idea in a round is refused
+  may go out together; a second step of one idea in a round is refused
   (`one_step_per_idea`). Narrator-only. SHIPPED.
 - `test_aim(reply)` - the verifier's attack on the delegated aim: reply
   soundness, then the aim forced along the free line for

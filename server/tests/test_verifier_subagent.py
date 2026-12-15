@@ -52,8 +52,10 @@ from sturddle_view.play.ai_analysis import (
     _VERIFIER_SEARCH_NUDGE,
     _assistant_message,
     _harness_text,
+    _without_line_moves,
     make_delegate_tool,
 )
+from sturddle_view.llm.position_check import has_position_flags
 
 
 # A distinctive phrase from VERIFIER_ADDENDUM, present only in the
@@ -1898,3 +1900,14 @@ async def test_verifier_untested_reply_does_not_count_as_tested():
     assert _delegate_output(events) == {
         "error": "verdict_withheld", "detail": _UNUSABLE_REPLY_DETAIL,
     }
+
+
+def test_verdict_naming_the_aim_is_not_a_board_claim():
+    # the aim is a later move in a line: calling it unplayable is no claim
+    # about the live board, while another false move still is
+    board = chess.Board("r4rk1/pp3p1p/4p1p1/2P3P1/1q2BP2/4Q3/2P5/2KR3R w - - 0 24")
+    after = board.copy()
+    after.push_san("Rxh7")
+    verdict = "refuted. 24.Rxh7 Kxh7 25.Rh1+ Kg7 26.Bxg6 f6 leaves the aim Qh6+ unplayable."
+    assert not has_position_flags(_without_line_moves(verdict, [], "Qh6+"), board, after)
+    assert has_position_flags(_without_line_moves("holds: Qd8 wins.", [], "Qh6+"), board, after)

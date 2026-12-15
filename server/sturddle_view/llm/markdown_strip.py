@@ -67,7 +67,9 @@ async def strip_markdown_stream(
 ) -> AsyncIterator[ProviderChunk]:
     """Provider-agnostic stream wrapper: strips markdown emphasis
     markers from text/thinking deltas. Per-channel carry buffers
-    handle markers split across deltas. Non-text chunks pass through.
+    handle markers split across deltas; a held partial is flushed before
+    any other chunk, so prose never trails the tool call it preceded.
+    Non-text chunks pass through.
 
     Sits between the provider and any downstream consumer (inline
     tool-call recovery, UI). Wraps at the agent-runner boundary so
@@ -85,6 +87,11 @@ async def strip_markdown_stream(
             if scrubbed:
                 yield replace(chunk, text=scrubbed)
             continue
+        if chunk.kind not in ("text", "thinking"):
+            if tail := flush_markdown_carry(text_carry):
+                yield ProviderChunk(kind="text", text=tail)
+            if think_tail := flush_markdown_carry(think_carry):
+                yield ProviderChunk(kind="thinking", text=think_tail)
         yield chunk
     tail = flush_markdown_carry(text_carry)
     if tail:

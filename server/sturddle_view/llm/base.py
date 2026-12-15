@@ -100,8 +100,7 @@ class ProviderChunk:
 
     Usage: `kind="usage"` with `usage` set; emitted at most once per
     round, at stream end, carrying the round's token accounting. Ordered
-    before any deferred tool_use chunk so a coordinator that stops
-    consuming at tool_use still sees it.
+    before any deferred tool_use chunk: a round's tool calls come last.
 
     `tool_signature` is opaque provider-side state attached to a tool_use
     that must be echoed back verbatim on the next round (Gemini's encrypted
@@ -110,7 +109,7 @@ class ProviderChunk:
     Provider output: `kind="provider_output"` with `provider_output` set;
     at most once per round, opaque to the coordinator, which stores it on
     the round's assistant message under PROVIDER_OUTPUT_KEY. Ordered before
-    any tool_use for the same reason as usage.
+    any tool_use, like usage.
 
     Truncated: `kind="truncated"`, at most once per round, before any
     tool_use: the round stopped at its output-token cap (Anthropic only, so

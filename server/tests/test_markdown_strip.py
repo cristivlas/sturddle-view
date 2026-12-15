@@ -126,3 +126,13 @@ async def test_stream_wrapper_flushes_held_marker_at_end():
     text = "".join(c.text for c in out if c.kind == "text")
     # Lone `*` flushed at stream end as user-visible text.
     assert text == "done *"
+
+
+@pytest.mark.asyncio
+async def test_stream_wrapper_flushes_held_marker_before_a_tool_call():
+    call = ProviderChunk(kind="tool_use", tool_use_id="t", tool_name="x", tool_input={})
+    chunks = [ProviderChunk(kind="text", text="done *"), call]
+    out = await _collect(strip_markdown_stream(_from_iter(chunks)))
+    # the prose's tail comes before the call, never after it
+    assert [(c.kind, c.text) for c in out[:2]] == [("text", "done "), ("text", "*")]
+    assert out[-1] is call

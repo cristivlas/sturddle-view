@@ -252,6 +252,54 @@ async def test_usage_chunk_from_final_chunk_maps_cached_tokens(monkeypatch):
     assert usage.output_tokens == 80
 
 
+def _call_delta(fields: str) -> str:
+    return 'data: {"choices":[{"delta":{"tool_calls":[{' + fields + '}]}}]}'
+
+
+@pytest.mark.asyncio
+async def test_parallel_calls_without_index_stay_apart(monkeypatch):
+    # Gemini sends each call whole, with an id and no index: a new id is a
+    # new call, not more arguments for the last one.
+    _install_stream(monkeypatch, lines=[
+        _call_delta('"id":"a","function":{"name":"piece_at","arguments":"{\\"square\\":\\"e2\\"}"}'),
+        _call_delta('"id":"b","function":{"name":"piece_at","arguments":"{\\"square\\":\\"d2\\"}"}'),
+        "data: [DONE]",
+    ])
+    chunks = await _drain(GeminiProvider(api_key="k", model="m"))
+    calls = [c for c in chunks if c.kind == "tool_use"]
+    assert [(c.tool_use_id, c.tool_input) for c in calls] == [
+        ("a", {"square": "e2"}), ("b", {"square": "d2"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_index_less_delta_without_id_continues_the_last_call(monkeypatch):
+    _install_stream(monkeypatch, lines=[
+        _call_delta('"id":"a","function":{"name":"piece_at","arguments":"{\\"square\\":"}'),
+        _call_delta('"function":{"arguments":"\\"e2\\"}"}'),
+        "data: [DONE]",
+    ])
+    chunks = await _drain(GeminiProvider(api_key="k", model="m"))
+    [call] = [c for c in chunks if c.kind == "tool_use"]
+    assert (call.tool_use_id, call.tool_input) == ("a", {"square": "e2"})
+
+
+@pytest.mark.asyncio
+async def test_indexed_deltas_merge_by_index(monkeypatch):
+    # OpenAI protocol: the id comes once, later deltas carry only the index.
+    _install_stream(monkeypatch, lines=[
+        _call_delta('"index":0,"id":"a","function":{"name":"piece_at","arguments":""}'),
+        _call_delta('"index":1,"id":"b","function":{"name":"material","arguments":"{}"}'),
+        _call_delta('"index":0,"function":{"arguments":"{\\"square\\":\\"e2\\"}"}'),
+        "data: [DONE]",
+    ])
+    chunks = await _drain(GeminiProvider(api_key="k", model="m"))
+    calls = [c for c in chunks if c.kind == "tool_use"]
+    assert [(c.tool_use_id, c.tool_input) for c in calls] == [
+        ("a", {"square": "e2"}), ("b", {}),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_no_usage_in_stream_emits_no_usage_chunk(monkeypatch):
     _install_stream(monkeypatch)

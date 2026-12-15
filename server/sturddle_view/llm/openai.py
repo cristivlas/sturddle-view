@@ -64,7 +64,6 @@ _NON_CHAT_MARKERS = (
 _REASONING_SUMMARY = "auto"
 
 _ITEM_FUNCTION_CALL = "function_call"
-_ITEM_REASONING = "reasoning"
 _EVT_TEXT_DELTA = "response.output_text.delta"
 # A refusal streams in place of output text; shown as the reply so it
 # doesn't read as an empty response.
@@ -108,29 +107,6 @@ def _output_items(message: Message) -> list[dict] | None:
     return items if isinstance(items, list) else None
 
 
-def _replayed_output(message: Message, items: list[dict]) -> list[dict]:
-    """The round's own output items, in order. Function calls the
-    coordinator didn't keep (it ends a round at the first call that can't
-    share it) are left out: they have no result to pair with. So is the
-    reasoning right before such a call -- the API rejects a reasoning item
-    without its following item (400)."""
-    kept = {
-        b.get("id") for b in message.get("content") or []
-        if isinstance(b, dict) and b.get("type") == "tool_use"
-    }
-    out: list[dict] = []
-    reasoning: list[dict] = []
-    for item in items:
-        if item.get("type") == _ITEM_REASONING:
-            reasoning.append(item)
-            continue
-        dropped = item.get("type") == _ITEM_FUNCTION_CALL and item.get("call_id") not in kept
-        if not dropped:
-            out += [*reasoning, item]
-        reasoning = []
-    return out + reasoning
-
-
 def messages_anthropic_to_responses(messages: list[Message]) -> list[dict]:
     """Anthropic-style messages -> Responses input items. An assistant
     message carrying the round's provider output replays it; otherwise text
@@ -141,7 +117,7 @@ def messages_anthropic_to_responses(messages: list[Message]) -> list[dict]:
         role, content = m.get("role"), m.get("content")
         items = _output_items(m)
         if items is not None:
-            out.extend(_replayed_output(m, items))
+            out.extend(items)
             continue
         if not isinstance(content, list):
             out.append({"role": role, "content": content})
@@ -298,8 +274,8 @@ class OpenAIProvider(LLMProvider):
 
         if terminal is None:
             raise RuntimeError(f"{PROVIDER_OPENAI}: stream ended before the response completed")
-        # Usage before tool_use: the coordinator stops consuming at the
-        # first tool_use (same contract as the other providers).
+        # Usage before tool_use: a round's tool calls come last (same
+        # contract as the other providers).
         usage = usage_with_cached(usage_raw, input_key="input_tokens", output_key="output_tokens")
         if usage is not None:
             yield ProviderChunk(kind="usage", usage=usage)
@@ -309,7 +285,7 @@ class OpenAIProvider(LLMProvider):
                 f"{PROVIDER_OPENAI}: response incomplete ({incomplete_reason or 'unknown'})"
             )
         items = [output[i] for i in sorted(output)]
-        # Before tool_use, like usage: the coordinator stops at a call.
+        # Before tool_use, like usage.
         if items:
             yield ProviderChunk(kind="provider_output", provider_output=json.dumps(items))
         for item in items:

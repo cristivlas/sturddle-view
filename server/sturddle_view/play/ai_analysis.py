@@ -7,6 +7,9 @@ Runs a multi-turn agent loop: each round = one `provider.stream()` call.
 On a tool_use chunk the coordinator dispatches via the registry, appends
 assistant + tool_result messages, and runs another round. Bounded by
 MAX_TOOL_ROUNDS so a stuck model can't burn budget forever.
+
+Tuned and live-tested: see "Stability" in docs/ai-analysis-spec.md before
+changing the round loop or the final check.
 """
 from __future__ import annotations
 
@@ -65,6 +68,7 @@ from ..llm import (
 )
 from ..llm.base import PROVIDER_OUTPUT_KEY, TOOL_RESULT_BLOCK
 from ..llm.cancel import CancelToken
+from ..chess.san_patterns import SAN_CASTLE, SAN_PAWN_CAPTURE, SAN_PIECE_MOVE
 from ..llm.position_check import (
     describe_square,
     find_tool_mentions,
@@ -300,12 +304,17 @@ _RECOMMEND_FAILURE_NUDGE = (
     "then recommend the best move that survives." + _NO_ACK_CLAUSE
 )
 
-# play_out steps of different ideas share a round; a second step of one
-# idea in the same round was chosen before its reply came back, so it is
-# refused undispatched (a pre-scripted line breaks once the engine diverges).
+# A round's calls all run, in order. A second step of one idea in the same
+# round was chosen before its reply came back, so it is refused undispatched
+# (a pre-scripted line breaks once the engine diverges); so is a second
+# recommend_move, chosen before the first's verdict.
 _ONE_STEP_PER_IDEA_ERROR = "one_step_per_idea"
 _ONE_STEP_PER_IDEA_DETAIL = (
     "this idea already moved this round; read its reply before its next move"
+)
+_ONE_PICK_PER_ROUND_ERROR = "one_pick_per_round"
+_ONE_PICK_PER_ROUND_DETAIL = (
+    "a move was already recommended this round; read its result first"
 )
 
 # Injected once, FALLBACK_ROUNDS_LEFT rounds before the cap, when nothing
@@ -470,6 +479,10 @@ _PROSE_MOVE_NUMBER = rf"(?<![\d.]){MOVE_NUMBER_PATTERN}\s*"
 _LINE_MOVE_NUMBER_RE = re.compile(MOVE_NUMBER_PATTERN)
 _BARE_SQUARE_RE = re.compile(r"[a-h][1-8]")
 _SAN_CHECK_SUFFIX = "+#"
+# A move named in a delegated aim (a pawn push reads as a bare square: left out).
+_AIM_MOVE_RE = re.compile(
+    rf"(?<![\w-])(?:{SAN_CASTLE}|{SAN_PIECE_MOVE}|{SAN_PAWN_CAPTURE})(?![\w-])"
+)
 
 
 def _san_run_re(sans: Iterable[str], prefix: str) -> re.Pattern | None:
@@ -482,9 +495,10 @@ def _san_run_re(sans: Iterable[str], prefix: str) -> re.Pattern | None:
     )
 
 
-def _without_line_moves(text: str, lines: Iterable[str]) -> str:
+def _without_line_moves(text: str, lines: Iterable[str], aim: str = "") -> str:
     """`text` with the later moves of the numbered-SAN `lines` blanked (move
-    number included), so a board check skips moves the server replayed. A
+    number included), so a board check skips moves the server replayed; so
+    are the moves of a delegated `aim` (planned later in a line). A
     line's first move is played from the live board, so it stays checked
     (claims bind to it) unless it is also a later move of another line. A
     pawn push reads as a bare square ('d4'), so it is blanked only when
@@ -493,7 +507,7 @@ def _without_line_moves(text: str, lines: Iterable[str]) -> str:
     sans = {
         tok.rstrip(_SAN_CHECK_SUFFIX)
         for line in lines for tok in _LINE_MOVE_NUMBER_RE.sub(" ", line).split()[1:]
-    }
+    } | {m.group(0).rstrip(_SAN_CHECK_SUFFIX) for m in _AIM_MOVE_RE.finditer(aim)}
     pushes = {san for san in sans if _BARE_SQUARE_RE.fullmatch(san)}
     for pattern in (
         _san_run_re(sans - pushes, f"(?:{_PROSE_MOVE_NUMBER})?"),
@@ -551,7 +565,7 @@ def make_delegate_tool(
         # stack on the copy keeps numbered history refs' replay free-pass.
         after = board.copy()
         after.push(move)
-        if has_position_flags(_without_line_moves(verdict, result.lines), board, after):
+        if has_position_flags(_without_line_moves(verdict, result.lines, aim), board, after):
             log.info("delegate verdict misstates the board; withheld: %r", verdict)
             return tool_error(_VERDICT_WITHHELD_ERROR, _FALSE_FACT_DETAIL)
         out = {MOVE_UCI_KEY: move.uci(), _VERDICT_KEY: verdict}
@@ -849,23 +863,23 @@ def _replayed_lines(call: ProviderChunk, output) -> list[str]:
     return [line] if isinstance(line, str) and line else []
 
 
-def _shares_round(call: ProviderChunk) -> bool:
-    """True for a call that may share its round with others: a play_out
-    step (ideas are independent, so their steps can go out together)."""
-    return call.tool_name == PLAY_OUT_TOOL_NAME
-
-
-def _repeats_idea(call: ProviderChunk, stepped: set[str]) -> bool:
-    """True when `call` is a play_out step of an idea already in `stepped`
-    (this round's); otherwise records its idea there."""
-    idea = call.tool_input.get(PLAY_OUT_IDEA_KEY) if call.tool_name == PLAY_OUT_TOOL_NAME else None
-    if not isinstance(idea, str):
-        return False
-    key = idea_key(idea)
-    if key in stepped:
-        return True
-    stepped.add(key)
-    return False
+def _repeats_in_round(call: ProviderChunk, seen: set) -> dict | None:
+    """The refusal for a call this round already took: a play_out step of
+    an idea in `seen` (this round's), or a second recommend_move; None
+    otherwise, recording the call there."""
+    if call.tool_name == RECOMMEND_MOVE_TOOL_NAME:
+        key = (RECOMMEND_MOVE_TOOL_NAME,)
+        error = (_ONE_PICK_PER_ROUND_ERROR, _ONE_PICK_PER_ROUND_DETAIL)
+    else:
+        idea = call.tool_input.get(PLAY_OUT_IDEA_KEY) if call.tool_name == PLAY_OUT_TOOL_NAME else None
+        if not isinstance(idea, str):
+            return None
+        key = (PLAY_OUT_TOOL_NAME, idea_key(idea))
+        error = (_ONE_STEP_PER_IDEA_ERROR, _ONE_STEP_PER_IDEA_DETAIL)
+    if key in seen:
+        return tool_error(*error)
+    seen.add(key)
+    return None
 
 
 def _inject_nudge(
@@ -1064,8 +1078,8 @@ class _LoopState:
 
 @dataclass(slots=True)
 class _Round:
-    """One provider round: its chunks and the tool calls it carries (one,
-    or several play_out steps -- see _shares_round)."""
+    """One provider round: its chunks and every tool call the response
+    carried, run in order."""
     index: int
     chunks: list[ProviderChunk] = field(default_factory=list)
     pending_tools: list[ProviderChunk] = field(default_factory=list)
@@ -1756,10 +1770,9 @@ class AIAnalysisCoordinator:
         round_index: int,
     ) -> _Round:
         """Run one provider call, streaming its text and thinking onto the
-        bus. Its tool calls are returned as `pending_tools`: any call ends
-        the round, except that play_out steps (of different ideas) may share
-        it. A call that can't join stays unsent, as when one call ended
-        every round."""
+        bus. All its tool calls are returned as `pending_tools`, to run in
+        order. Providers send calls last, so prose after one is an inline
+        call's made-up continuation: skipped (thinking is kept)."""
         emit = config.emit
         game_id = config.game_id
         rnd = _Round(index=round_index)
@@ -1779,8 +1792,8 @@ class AIAnalysisCoordinator:
         # Strip paired markdown (**, __, `) so the panel renders clean
         # prose rather than raw emphasis markers.
         async for chunk in strip_markdown_stream(provider_stream):
-            if chunk.kind == "tool_use" and rnd.pending_tools and not _shares_round(chunk):
-                break
+            if rnd.pending_tools and chunk.kind == "text":
+                continue
             rnd.chunks.append(chunk)
             await config.transcript.chunk(round_index, chunk)
             if chunk.kind == "text" and chunk.text:
@@ -1809,12 +1822,7 @@ class AIAnalysisCoordinator:
             elif chunk.kind == "truncated":
                 rnd.truncated = True
             elif chunk.kind == "tool_use":
-                # A call that can't share the round ends it here. (Providers
-                # order the round's usage chunk before any tool_use, so it
-                # isn't lost to this break.)
                 rnd.pending_tools.append(chunk)
-                if not _shares_round(chunk):
-                    break
         return rnd
 
     async def _check_round_prose(
@@ -2001,13 +2009,17 @@ class AIAnalysisCoordinator:
         round."""
         messages.append(_assistant_message(rnd.chunks))
         results: list[tuple[str, dict, str | None]] = []
-        stepped: set[str] = set()
+        seen: set = set()
+        # a call refused after a pick that turned final in this same round
+        # was chosen before that verdict: no refusal round
+        final_before = st.final_pick
         for call in rnd.pending_tools:
-            output = await self._run_round_call(config, st, rnd, call, stepped)
+            output = await self._run_round_call(config, st, rnd, call, seen)
             card = self._inject_card_once(
                 call.tool_name, st.cards_injected, registry=config.registry,
             )
             results.append((call.tool_use_id, output, card))
+        rnd.refused = rnd.refused and final_before
         messages.append(_tool_results_message(results))
         # Correct a mismatch in this round's prose. After the tool_results
         # so every assistant tool_use is paired before this user message.
@@ -2034,12 +2046,13 @@ class AIAnalysisCoordinator:
         st: _LoopState,
         rnd: _Round,
         pending_tool: ProviderChunk,
-        stepped: set[str],
+        seen: set,
     ) -> dict:
         """One tool call of the round: its dispatch (or dedup hit), the
         loop policy it feeds, its UI events and transcript entry. Returns
-        the result the model reads. `stepped` collects the ideas play_out
-        stepped this round; a second step of one is refused undispatched."""
+        the result the model reads. `seen` collects this round's play_out
+        ideas and pick (see _repeats_in_round); a repeat is refused
+        undispatched."""
         emit = config.emit
         game_id = config.game_id
         mode = config.mode
@@ -2049,8 +2062,10 @@ class AIAnalysisCoordinator:
         key = self._dedup_key(pending_tool)
         refuse = st.final_pick
         rnd.refused = rnd.refused or refuse
+        repeat = None if refuse else _repeats_in_round(pending_tool, seen)
         cache_hit = (
             not refuse
+            and repeat is None
             and key is not None
             and st.last_call is not None
             and st.last_call[0] == key
@@ -2087,10 +2102,8 @@ class AIAnalysisCoordinator:
                 with reporting_progress(reporter):
                     if refuse:
                         tool_output = tool_error(_MOVE_FINAL_ERROR, _MOVE_FINAL_DETAIL)
-                    elif _repeats_idea(pending_tool, stepped):
-                        tool_output = tool_error(
-                            _ONE_STEP_PER_IDEA_ERROR, _ONE_STEP_PER_IDEA_DETAIL,
-                        )
+                    elif repeat is not None:
+                        tool_output = repeat
                     else:
                         tool_output = await self._dispatch_tool(
                             pending_tool, registry=config.registry,
@@ -2098,10 +2111,11 @@ class AIAnalysisCoordinator:
             finally:
                 if is_delegate:
                     self._active_delegate_id = None
-            if key is not None:
+            if key is not None and repeat is None:
                 # Cache success and error alike (deterministic rejection
                 # is as redundant as success) -- and always the raw
-                # result: the red-team hold below is per-call policy.
+                # result: the red-team hold below is per-call policy. Not a
+                # repeat's refusal: the same call next round must run.
                 st.last_call = (key, tool_output)
         # Hold the first un-red-teamed accept (one-shot; book move, fallback,
         # a move recommend_move put in place of the model's or settled as
@@ -2194,7 +2208,9 @@ class AIAnalysisCoordinator:
                 # later round is handled at the natural-exit check.
                 if rnd.had_text and not tool_output.get(REPLACED_KEY):
                     st.prose_after_recommend = True
-            elif tool_output.get(ERROR_KEY) not in (_RED_TEAM_FIRST_ERROR, _MOVE_FINAL_ERROR):
+            elif tool_output.get(ERROR_KEY) not in (
+                _RED_TEAM_FIRST_ERROR, _MOVE_FINAL_ERROR, _ONE_PICK_PER_ROUND_ERROR,
+            ):
                 st.consecutive_recommend_failures += 1
         await config.transcript.tool_result(
             round_index, pending_tool.tool_use_id, tool_output

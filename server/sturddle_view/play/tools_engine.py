@@ -10,6 +10,9 @@ Per spec sec. Architecture: one throwaway engine per analyze call (pool
 later if perf demands). Hard caps live as named consts + SV_ env vars
 (no magic numbers); out-of-range requests are clamped, not rejected,
 so the agent never stalls on a guardrail.
+
+Tuned and live-tested: see "Stability" in docs/ai-analysis-spec.md before
+changing the round loop or the final check.
 """
 from __future__ import annotations
 
@@ -178,6 +181,12 @@ TOP_MOVES_MAX_N = env_int("SV_AI_TOP_MOVES_MAX_N", _DEFAULT_TOP_MOVES_MAX_N)
 # model-supplied list capped at TOP_MOVES_MAX_N, worst-case cost is
 # bounded and shallower defaults were producing weak candidate ranking.
 _DEFAULT_TOP_MOVES_DEPTH = SEARCH_DEPTH
+
+# A live search request cut to the default depth.
+_LIVE_DEPTH_NOTE = (
+    "live game: searched at the default depth; the final check of the "
+    "recommended move searches deeper"
+)
 
 # MultiPV: analyze's optional `lines` arg and top_moves' one-search batch
 # only make sense from two lines up; fewer is a plain best-line search.
@@ -580,23 +589,32 @@ def _parse_fen_arg(input_: dict) -> tuple[chess.Board | None, dict | None]:
 
 
 def _depth_limit(
-    input_: dict, default_depth: int, max_depth: int,
+    input_: dict, default_depth: int, max_depth: int, *, live: bool = False,
 ) -> tuple[chess.engine.Limit, dict]:
     """Build a depth-only chess.engine.Limit from the agent's requested
     depth (clamped to `max_depth`), falling back to `default_depth`. Returns
     the Limit and a dict echoing the effective depth (tool output + test
-    assertions). Time limits are intentionally not supported: a timer that
+    assertions). `live`: a live game, where the pick's final check searches
+    deep -- clamped to `default_depth` too, and the echo says so when that
+    cut a request. Time limits are intentionally not supported: a timer that
     fires before the depth is reached makes the bestmove non-deterministic,
     which flips the pick on near-equal candidates."""
+    if live:
+        max_depth = min(default_depth, max_depth)
     raw_depth = input_.get(_DEPTH_KEY)
+    asked = None
     if raw_depth is not None:
         try:
-            depth = max(min(MIN_DEPTH, max_depth), min(int(raw_depth), max_depth))
+            asked = int(raw_depth)
+            depth = max(min(MIN_DEPTH, max_depth), min(asked, max_depth))
         except (TypeError, ValueError):
             depth = default_depth
     else:
         depth = default_depth
-    return chess.engine.Limit(depth=depth), {_DEPTH_KEY: depth}
+    used = {_DEPTH_KEY: depth}
+    if live and asked is not None and asked > depth:
+        used[_NOTE_KEY] = _LIVE_DEPTH_NOTE
+    return chess.engine.Limit(depth=depth), used
 
 
 def _score_to_cp(score: chess.engine.PovScore | None) -> dict:
@@ -753,6 +771,10 @@ class SearchCache:
 
     def _settled_lines(self, board: chess.Board) -> list[chess.engine.InfoDict] | None:
         return self._settled.get(board.epd()) if self.is_live_root(board) else None
+
+    def live(self) -> bool:
+        """A live game's position is under analysis."""
+        return self._live_root is not None and self._live_root() is not None
 
     def is_live_root(self, board: chess.Board) -> bool:
         root = self._live_root() if self._live_root is not None else None
@@ -1071,10 +1093,11 @@ class _SettleWatch:
 
 class _TrailWatch:
     """Asked after each info of a search of one move alone: True once the
-    move has trailed `best` (the best other line, from another search) by a
-    blunder's worth (_is_blunder_drop) at its last SETTLE_STABLE depths from
-    `min_depth`, which stops the search; `info` then holds the move's line.
-    A depth's latest exact info stands for it."""
+    move has trailed `best` (the best other line, from another search) by
+    more than RECOMMEND_MARGIN_CP (_is_dominated: it is swapped or rejected
+    either way) at its last SETTLE_STABLE depths from `min_depth`, which
+    stops the search; `info` then holds the move's line. A depth's latest
+    exact info stands for it."""
 
     def __init__(self, board: chess.Board, best: chess.engine.InfoDict, min_depth: int) -> None:
         self._board = board
@@ -1090,7 +1113,7 @@ class _TrailWatch:
             return False
         depth = info[_DEPTH_KEY]
         turn = self._board.turn
-        trailing = _is_blunder_drop(self._best.get(_SCORE_KEY), info.get(_SCORE_KEY), turn)
+        trailing = _is_dominated(info[_PV_KEY][0], self._best, info, turn, RECOMMEND_MARGIN_CP)
         if self._depths and depth == self._depths[-1]:
             self._trailing[-1] = trailing
         elif not self._depths or depth > self._depths[-1]:
@@ -1103,7 +1126,7 @@ class _TrailWatch:
         if depth < self._min_depth or len(recent) < SETTLE_STABLE or not all(recent):
             return False
         log.info(
-            "trail watch: stop at depth %d, %s %s trails %s %s by a blunder",
+            "trail watch: stop at depth %d, %s %s trails %s %s",
             depth, self._board.san(last[_PV_KEY][0]), _pov_text(last, turn),
             self._board.san(self._best[_PV_KEY][0]), _pov_text(self._best, turn),
         )
@@ -1287,7 +1310,7 @@ def make_analyze_tool(
             return err
 
         limit, limits_used = _depth_limit(
-            input_, SEARCH_DEPTH, _max_depth(settings_provider)
+            input_, SEARCH_DEPTH, _max_depth(settings_provider), live=cache.live(),
         )
 
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
@@ -1489,7 +1512,8 @@ def make_top_moves_tool(
                 parsed.append(move)
 
         limit, limits_used = _depth_limit(
-            input_, _DEFAULT_TOP_MOVES_DEPTH, _max_depth(settings_provider)
+            input_, _DEFAULT_TOP_MOVES_DEPTH, _max_depth(settings_provider),
+            live=cache.is_live_root(board),
         )
         game_id = (game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK
         await _publish_search_start(bus, game_id)
@@ -2489,9 +2513,11 @@ def make_recommend_move_tool(
                     return settled_pick(settled)
                 top = [i for i in lines if i.get(_PV_KEY)]
                 best = top[0][_PV_KEY][0] if top else None
-                # a search of the move alone, at any depth, rating it above the
-                # best: the move gets its own search instead of the swap
-                alone = cache.known(board, parsed, 0, stable=False)
+                # a search of the move alone, as deep as these lines, rating it
+                # above the best: the move gets its own search instead of the
+                # swap (a shallower one never overrules them)
+                lines_depth = (top[0].get(_DEPTH_KEY) or depth) if top else depth
+                alone = cache.known(board, parsed, lines_depth, stable=False)
                 alone_cp = _mover_cp(alone.get(_SCORE_KEY), board.turn) if alone else None
                 top_cp = _mover_cp(top[0].get(_SCORE_KEY), board.turn) if top else None
                 if (
