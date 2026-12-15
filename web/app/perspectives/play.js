@@ -41,6 +41,7 @@ import {
   setAiTitle,
   setOnUserCloseAi,
   setOnReanalyzeAi,
+  setOnAnswerNow,
   setAiInlineHost,
   isAiOpen,
   openAiEngineOnly,
@@ -285,6 +286,7 @@ const MSG = {
   NAV_FAILED: "Navigation failed",
   PLAY_FROM_HERE_FAILED: "Play from here failed",
   STOP_ANALYSIS_FAILED: "Stop analysis failed",
+  ANSWER_NOW_FAILED: "Answer now failed",
   START_ANALYSIS_FAILED: "Start analysis failed",
   REANALYZE_FAILED: "Re-analyze failed",
   ENGINE_CRASHED: "Engine crashed unexpectedly.",
@@ -514,6 +516,7 @@ function dispatchAiEvent(aiCtx, evt) {
         toolUseId: p.tool_use_id,
         parentToolUseId: p.parent_tool_use_id,
         thinkingMs: p.thinking_ms ?? null,
+        stoppable: p.stoppable === true,
       });
       // When the model inspects a hypothetical position, mirror
       // the analyzed FEN on the board so the user can follow the
@@ -1118,6 +1121,18 @@ function reapplyAiRecommendation(state, fen) {
     state.view.applyEvent(rec.evt);
   } else if (!state.analyzing) {
     state.aiShared.recommendation = null;
+  }
+}
+
+// "Answer now": true when the server stopped the final check, false when
+// there is nothing to stop yet, null when the request failed.
+async function onAnswerNowImpl(state) {
+  try {
+    const res = await state.ctx.api("POST", "/game/analysis/answer-now", {});
+    return res?.forced === true;
+  } catch (e) {
+    reportError(state.ctx, MSG.ANSWER_NOW_FAILED, e);
+    return null;
   }
 }
 
@@ -2756,6 +2771,7 @@ export const playPerspective = {
     const onAnalyze = () => onAnalyzeImpl(state);
     const onReanalyze = () => onReanalyzeImpl(state);
     setOnReanalyzeAi(onReanalyze);
+    setOnAnswerNow(() => onAnswerNowImpl(state));
 
     // Cmd/Ctrl+O opens the import dialog. Skip when typing in an input or
     // when a dialog is already open, so it doesn't clobber an in-progress
@@ -2912,6 +2928,7 @@ export const playPerspective = {
         setAiInlineHost(null);
         setOnUserCloseAi(null);
         setOnReanalyzeAi(null);
+        setOnAnswerNow(null);
         dismissAnalysisToast(state.aiShared);
         state.dismissGameOverToast?.();
         state.dismissGameOverToast = null;

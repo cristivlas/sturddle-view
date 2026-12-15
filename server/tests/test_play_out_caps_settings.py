@@ -14,7 +14,7 @@ from sturddle_view.config import Settings
 from sturddle_view.engines import EngineRegistry
 from sturddle_view.events import EventBus
 from sturddle_view.llm.cancel import CancelToken
-from sturddle_view.llm.prompts import COACH_MODE, assemble_system_prompt
+from sturddle_view.llm.prompts import COACH_MODE, assemble_system_prompt, render_red_team
 from sturddle_view.llm.tool_progress import reporting_progress
 from sturddle_view.llm.tools import ToolRegistry, ToolSpec
 from sturddle_view.play import tools_engine
@@ -125,7 +125,8 @@ def test_registry_without_render_leaves_texts_alone():
 def test_system_prompt_names_the_caps_in_force():
     raw = assemble_system_prompt(COACH_MODE, tools=[PLAY_OUT_TOOL_SPEC])
     assert MAX_IDEAS_SLOT in raw
-    shown = render_caps(raw, PlayOutCaps(5, 3, 40, 10))
+    # the app's render also fills the red-team slots
+    shown = render_red_team(render_caps(raw, PlayOutCaps(5, 3, 40, 10)), live=False)
     assert "pick up to 5 concrete ideas" in shown
     assert "At most 5 ideas per turn, 3 of your moves each" in shown
     assert "more than 40cp" in shown

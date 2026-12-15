@@ -67,6 +67,7 @@ from ..llm import (
     strip_markdown_stream,
 )
 from ..llm.base import PROVIDER_OUTPUT_KEY, TOOL_RESULT_BLOCK
+from ..llm.prompts import RED_TEAM_WHEN_SLOT
 from ..llm.cancel import CancelToken
 from ..chess.san_patterns import SAN_CASTLE, SAN_PAWN_CAPTURE, SAN_PIECE_MOVE
 from ..llm.position_check import (
@@ -425,6 +426,8 @@ def _verdict_kind(verdict: str) -> str | None:
 # `delegate` is defined in this module (DELEGATE_TOOL_SPEC); the engine
 # tool names are imported from tools_engine (single source of truth).
 _DELEGATE_TOOL_NAME = "delegate"
+# ai_tool_call payload: the client offers "Answer now" on this call
+_STOPPABLE_KEY = "stoppable"
 
 
 # Declarative, not imperative: a "you do X" instruction invites small
@@ -449,7 +452,7 @@ _AIM_PREFIX = "Aim:"
 DELEGATE_TOOL_SPEC = ToolSpec(
     name=_DELEGATE_TOOL_NAME,
     description=(
-        "Red-team an idea's aim before committing to its first move: an "
+        f"Red-team an idea's aim{RED_TEAM_WHEN_SLOT}: an "
         "adversary looks for the opponent replies that stop the aim, tests "
         "each against the engine, and returns a verdict, holds or refuted "
         "with the reason."
@@ -968,8 +971,11 @@ class _LoopConfig:
     # so the end-of-turn verifier fires on the chosen move.
     track_recommend: bool = False
     # Hold the first accepted recommend_move until a delegate verdict ran
-    # this turn. Only set when `delegate` is actually registered.
+    # this turn. Only set when `delegate` is actually registered, and off in
+    # a live game.
     enforce_red_team: bool = False
+    # the turn analyzes the live game's position (SearchCache.live)
+    live: bool = False
     # Theory reply for the turn (UCI). A recommend_move naming it skips the
     # red-team hold -- the book vetted it, not `delegate`.
     book_move_uci: str | None = None
@@ -1449,11 +1455,13 @@ class AIAnalysisCoordinator:
         game is in; prose naming it is linked to its line.
         """
         active = provider or self._provider
-        system_prompt = self._registry.render(
-            assemble_system_prompt(mode, tools=self._registry.specs())
-        )
         opening_user_content = user_message if user_message is not None else ""
         async with self._turn_lock(game_id):
+            # read with the board, under the lock: prompt and hold agree
+            live = self._search_cache is not None and self._search_cache.live()
+            system_prompt = self._registry.render(
+                assemble_system_prompt(mode, tools=self._registry.specs())
+            )
             self._task = asyncio.current_task()
             self._cancel_token = CancelToken()
             self._active_provider = active
@@ -1469,6 +1477,7 @@ class AIAnalysisCoordinator:
                     self._search_cache.clear()
                     self._search_cache_scope = scope
                 self._search_cache.clear_refuted()
+                self._search_cache.clear_forced()
             if self._play_out_record is not None:
                 self._play_out_record.clear()
             if self._turn_prep is not None:
@@ -1528,7 +1537,8 @@ class AIAnalysisCoordinator:
                         _RECOMMEND_NUDGE_PROMPTS[mode] if has_recommend_move else None
                     ),
                     track_recommend=has_recommend_move,
-                    enforce_red_team=has_recommend_move and has_delegate,
+                    enforce_red_team=has_recommend_move and has_delegate and not live,
+                    live=live,
                     book_move_uci=book_move_uci,
                     link_openings=True,
                 )
@@ -2081,6 +2091,12 @@ class AIAnalysisCoordinator:
                 "input": pending_tool.tool_input,
                 "tool_use_id": pending_tool.tool_use_id,
             }
+            if (
+                config.live and pending_tool.tool_name == RECOMMEND_MOVE_TOOL_NAME
+                and not refuse and repeat is None
+            ):
+                # its final check takes "Answer now" (answer_now)
+                tool_payload[_STOPPABLE_KEY] = True
             rnd.think_timer.spend_into(tool_payload)
             await emit(
                 Event(
@@ -2836,6 +2852,11 @@ class AIAnalysisCoordinator:
             # trace is noise -- log the message only.
             log.error("tool %s raised: %s", call.tool_name, exc)
             return {**tool_error(TOOL_FAILED_ERROR, str(exc)), TOOL_NAME_KEY: call.tool_name}
+
+    def answer_now(self) -> bool:
+        """Stops the running final check and ships its best line so far,
+        marked unfinished; False when there is none to stop yet."""
+        return self._search_cache is not None and self._search_cache.answer_now()
 
     async def cancel(self) -> None:
         """Cancel the running turn (if any), and any turn still waiting for

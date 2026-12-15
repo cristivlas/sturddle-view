@@ -470,18 +470,17 @@ PIECE_AT_TOOL_SPEC = ToolSpec(
 
 
 _VALIDATE_MOVE_CARD = (
-    "Any move named as playable in the live position is worth confirming "
-    "-- live position only, moves inside calculated lines aren't. Result: "
-    "legal (bool), uci, san. A legal=false move is not playable here."
+    "For a move of your own in the live position -- not one a tool "
+    "returned, nor one inside a line a tool calculated. Result: legal "
+    "(bool), uci, san. A legal=false move is not playable here."
 )
 
 
 VALIDATE_MOVE_TOOL_SPEC = ToolSpec(
     name=VALIDATE_MOVE_TOOL_NAME,
     description=(
-        "Check if a move (UCI or SAN) is legal in the live position. "
-        "Call before naming any move as playable in the current "
-        "position."
+        "Check if a move (UCI or SAN) is legal in the live position. Only "
+        "for a move no tool returned as a candidate or a line's first move."
     ),
     input_schema=object_schema(
         {MOVE_KEY: string_prop(_MOVE_ARG_DESCRIPTION)},
@@ -756,6 +755,10 @@ class SearchCache:
         self._settled: dict[str, list[chess.engine.InfoDict]] = {}
         # One-line search keys two same-depth searches disagreed on.
         self._unstable: set[_SearchKey] = set()
+        # the running final check's watch, which answer_now settles (tool
+        # calls run one at a time); epds settled that way
+        self._forceable: _SettleWatch | None = None
+        self._forced: set[str] = set()
 
     def clear(self) -> None:
         self._entries = {}
@@ -763,13 +766,30 @@ class SearchCache:
         self._refuted = {}
         self._settled = {}
         self._unstable = set()
+        self._forced = set()
+
+    def answer_now(self) -> bool:
+        """Settles the running final check on its best lines so far: False
+        when none runs or it is not deep enough yet (see _SettleWatch.force)."""
+        watch = self._forceable
+        return watch is not None and (watch.forced or watch.force())
+
+    def forced(self, board: chess.Board) -> bool:
+        """`board`'s settle came from answer_now, not the engine."""
+        return board.epd() in self._forced and self.is_live_root(board)
+
+    def clear_forced(self) -> None:
+        """Turn start: a user-stopped check is not the answer for a new turn."""
+        for epd in self._forced:
+            self._settled.pop(epd, None)
+        self._forced = set()
 
     def settled(self, board: chess.Board) -> chess.engine.InfoDict | None:
         """The settled pick's line at `board`, if a search settled one."""
-        lines = self._settled_lines(board)
+        lines = self.settled_lines(board)
         return lines[0] if lines else None
 
-    def _settled_lines(self, board: chess.Board) -> list[chess.engine.InfoDict] | None:
+    def settled_lines(self, board: chess.Board) -> list[chess.engine.InfoDict] | None:
         return self._settled.get(board.epd()) if self.is_live_root(board) else None
 
     def live(self) -> bool:
@@ -937,13 +957,15 @@ class SearchCache:
         root_moves: list[chess.Move] | None = None,
         settings_provider: SettingsProvider | None = None,
         known: chess.engine.InfoDict | None = None,
+        forceable: bool = False,
     ) -> tuple[list[chess.engine.InfoDict], bool]:
         """get_or_search for a `multipv`-line search; returns the ranked
         lines, best first (see _run_lines_search). Refuted moves asked for
         by name come last. `known`: a deeper search of one move alone; the
-        search stops once that move is clearly ahead of every other."""
+        search stops once that move is clearly ahead of every other.
+        `forceable`: the final check, which answer_now may settle."""
         whole = root_moves is None
-        settled = self._settled_lines(board) if whole else None
+        settled = self.settled_lines(board) if whole else None
         if settled is not None:
             await _replay(settled, board=board, bus=bus, game_id=game_id,
                           settings_provider=settings_provider)
@@ -953,27 +975,47 @@ class SearchCache:
             return named, False
         if whole and self._unrefuted_lines(board, multipv, limit.depth or 0):
             root_moves = None
+        key = (self._key(board, root_moves), multipv)
         watch = (
             self._settle_watch(board, multipv, limit.depth or 0, settings_provider, known)
             if whole else None
         )
-        lines, cancelled = await self._get_or_run(
-            self._lines, (self._key(board, root_moves), multipv), limit,
-            lambda lim: _run_lines_search(
-                engine_launcher, board, lim, multipv,
-                bus=bus, game_id=game_id, cancel_token=cancel_token,
-                root_moves=root_moves, settings_provider=settings_provider,
-                watch=watch,
-            ),
-            lambda lines: lines,
-            board=board, bus=bus, game_id=game_id, settings_provider=settings_provider,
-        )
+        if forceable and watch is not None and known is None:
+            floor = _verification_floor(limit.depth or 0, settings_provider)
+            watch.arm(floor, self._shippable(key))
+            self._forceable = watch
+        try:
+            lines, cancelled = await self._get_or_run(
+                self._lines, key, limit,
+                lambda lim: _run_lines_search(
+                    engine_launcher, board, lim, multipv,
+                    bus=bus, game_id=game_id, cancel_token=cancel_token,
+                    root_moves=root_moves, settings_provider=settings_provider,
+                    watch=watch,
+                ),
+                lambda lines: lines,
+                board=board, bus=bus, game_id=game_id, settings_provider=settings_provider,
+            )
+        finally:
+            if self._forceable is watch:
+                self._forceable = None
         if not cancelled:
             self._keep_lines(board, root_moves, lines)
             if watch is not None and watch.lines is not None:
-                log.info("settled %s", board.san(_best_move(watch.lines[0])))
+                log.info(
+                    "%s %s", "stopped on" if watch.forced else "settled",
+                    board.san(_best_move(watch.lines[0])),
+                )
                 self._settled[board.epd()] = watch.lines
+                if watch.forced:
+                    self._forced.add(board.epd())
         return lines + named, cancelled
+
+    def _shippable(self, key) -> tuple[int, list[chess.engine.InfoDict]] | None:
+        """`key`'s cached lines as (depth, lines with a pv), if any."""
+        cached = self._lines.get(key)
+        lines = [i for i in cached[1] if i.get(_PV_KEY)] if cached else []
+        return (cached[0], lines) if lines else None
 
     @staticmethod
     async def _get_or_run(
@@ -1017,11 +1059,15 @@ async def _replay(
             await publish_engine_info(payload, bus=bus, game_id=game_id)
 
 
+def _verification_floor(depth: int, settings_provider: SettingsProvider | None) -> int:
+    """The verification depth, capped at `depth`."""
+    return min(_verification_depth(settings_provider), depth)
+
+
 def _settle_floor(depth: int, settings_provider: SettingsProvider | None) -> int:
     """The shallowest depth a search toward `depth` may settle at: never
     below the verification depth, so a low depth must not settle early."""
-    floor = min(_verification_depth(settings_provider), depth)
-    return max(depth - SETTLE_DEPTH_MARGIN, floor)
+    return max(depth - SETTLE_DEPTH_MARGIN, _verification_floor(depth, settings_provider))
 
 
 class _SettleWatch:
@@ -1043,8 +1089,40 @@ class _SettleWatch:
         # rank -> its last exact line (bounds and pv-less infos skipped)
         self._ranks: dict[int, chess.engine.InfoDict] = {}
         self.lines: list[chess.engine.InfoDict] | None = None
+        # answer_now (see arm / force): (depth, lines) at the last depth every
+        # line reached exactly, the search's stop() while it runs
+        self._force_floor: int | None = None
+        self._cached: tuple[int, list[chess.engine.InfoDict]] | None = None
+        self._complete: tuple[int, list[chess.engine.InfoDict]] | None = None
+        self.halt: Callable[[], None] | None = None
+        self.forced = False
+
+    def arm(self, floor: int, cached: tuple[int, list[chess.engine.InfoDict]] | None) -> None:
+        """Lets force settle this search once `floor` deep; `cached`: the
+        lines the cache holds for it, (depth, lines)."""
+        self._force_floor, self._cached = floor, cached
+
+    def force(self) -> bool:
+        """Settles on the deeper of the last complete depth and the cached
+        lines -- never shallower than known lines. False when not armed,
+        not running, already settled, or not `floor` deep yet."""
+        pick = max((c for c in (self._complete, self._cached) if c),
+                   key=lambda c: c[0], default=None)
+        if (self._force_floor is None or self.halt is None or self.lines is not None
+                or pick is None or pick[0] < self._force_floor):
+            return False
+        try:
+            self.halt()
+        except chess.engine.EngineError:
+            return False
+        self.lines, self.forced = pick[1], True
+        log.info("settle watch: stopped by the user at depth %d", pick[0])
+        return True
 
     def __call__(self, info: chess.engine.InfoDict) -> bool:
+        if self.lines is not None:
+            # settled (forced between infos): stop
+            return True
         if (not info.get(_PV_KEY) or not info.get(_SCORE_KEY) or not info.get(_DEPTH_KEY)
                 or info.get("lowerbound") or info.get("upperbound")):
             return False
@@ -1059,6 +1137,7 @@ class _SettleWatch:
         self._depth = depth
         turn = self._board.turn
         if self._known is None:
+            self._complete = (depth, lines)
             lead, rival = lines[0], lines[1]
         else:
             moved = _best_move(self._known)
@@ -1265,15 +1344,23 @@ async def _run_search(
         if lines_cap:
             analysis_kwargs["multipv"] = lines_cap
         with await engine.analysis(board, **analysis_kwargs) as analysis:
-            last_info, cancelled = await pump_engine_info(
-                analysis,
-                bus=bus,
-                game_id=game_id,
-                board=board,
-                pov=_search_pov(settings_provider, board),
-                cancel_token=cancel_token,
-                stop_when=watch,
-            )
+            # a watch with `halt` (answer_now) may stop the search while it runs
+            settle = watch if hasattr(watch, "halt") else None
+            if settle is not None:
+                settle.halt = analysis.stop
+            try:
+                last_info, cancelled = await pump_engine_info(
+                    analysis,
+                    bus=bus,
+                    game_id=game_id,
+                    board=board,
+                    pov=_search_pov(settings_provider, board),
+                    cancel_token=cancel_token,
+                    stop_when=watch,
+                )
+            finally:
+                if settle is not None:
+                    settle.halt = None
             lines = [dict(info) for info in analysis.multipv]
         return last_info, lines, cancelled
     except chess.engine.EngineTerminatedError as exc:
@@ -1845,6 +1932,12 @@ _SETTLED_NOTE = (
     "{orig} falls short of {san}; {san} is the recommended move. "
     "Settled by the engine and final." + _LINE_NOTE
 )
+# a check stopped by answer_now: the pick stands, its depth said plainly
+_STOPPED_OWN_NOTE = "From a check stopped at depth {depth}, short of the full one."
+_STOPPED_NOTE = (
+    "{orig} falls short of {san}; {san} is the recommended move, from a check "
+    "stopped at depth {depth}, short of the full one." + _LINE_NOTE
+)
 
 # Public: an accepted recommend_move whose move isn't the one submitted --
 # the coordinator's red-team hold skips it.
@@ -1852,6 +1945,8 @@ REPLACED_KEY = "replaced"
 # Public: the server put its own move in place at full depth; nothing is left
 # to check -- the coordinator refuses further tool calls this turn.
 FINAL_KEY = "final"
+# Public: a final pick from a check the user stopped early (answer_now).
+UNFINISHED_KEY = "unfinished"
 _WEAKER_THAN_BEST_KEY = "weaker_than_best"
 
 
@@ -2429,38 +2524,56 @@ def make_recommend_move_tool(
                 play_out_record.note_first_move(parsed, _mover_cp(info.get(_SCORE_KEY), board.turn))
             return info, info
 
-        def settled_pick(info: dict) -> dict:
-            """Accepts the settled move, the model's or in its place."""
+        def settled_pick(info: dict, engine_best: dict) -> dict:
+            """Accepts the settled move, the model's or in its place;
+            `engine_best`: the settle's leader, `info` itself unless skipped."""
             best = _best_move(info)
+            depth = info.get(_DEPTH_KEY)
+            forced = cache.forced(board)
             if best != parsed:
-                notes.append(_SETTLED_NOTE.format(orig=board.san(parsed), san=board.san(best)))
-                log.info("recommend %s: %s is settled", board.san(parsed), board.san(best))
+                note = _STOPPED_NOTE if forced else _SETTLED_NOTE
+                notes.append(note.format(orig=board.san(parsed), san=board.san(best), depth=depth))
+                log.info(
+                    "recommend %s: %s is %s", board.san(parsed), board.san(best),
+                    "the pick at the stop" if forced else "settled",
+                )
+            stopped_noted = forced and best != parsed
             take_line(info)
             score = _score_to_cp(info.get(_SCORE_KEY))
             fields: dict = {
-                _DEPTH_KEY: info.get(_DEPTH_KEY), "candidate_score": score,
-                "engine_best_score": score, FINAL_KEY: True,
+                _DEPTH_KEY: depth, "candidate_score": score,
+                "engine_best_score": _score_to_cp(engine_best.get(_SCORE_KEY)), FINAL_KEY: True,
             }
             if parsed != model_pick:
                 fields[REPLACED_KEY] = True
             elif not notes:
                 # the model's own move: its line is still there to cite
                 notes.append(_LINE_NOTE.strip())
+            if forced:
+                fields[UNFINISHED_KEY] = True
+                if not stopped_noted:
+                    notes.append(_STOPPED_OWN_NOTE.format(depth=depth))
             if notes:
                 fields[_NOTE_KEY] = " ".join(notes)
             fields[LINE_KEY] = swap_line
             return accepted(board, parsed, **fields)
 
-        def settled_now() -> dict | None:
-            """The settled pick's line, unless it repeats while ahead."""
-            info = cache.settled(board)
-            if info is None or repeats_ahead(board.san(_best_move(info))):
+        def settled_now() -> tuple[dict, dict] | None:
+            """(the settled pick's line, the settle's leader), unless the
+            leader repeats while ahead. A user-stopped check always ships:
+            the next line that doesn't repeat, or the leader."""
+            lines = cache.settled_lines(board)
+            if not lines:
                 return None
-            return info
+            lead = lines[0]
+            if not cache.forced(board):
+                return None if repeats_ahead(board.san(_best_move(lead))) else (lead, lead)
+            pick = next((i for i in lines if not repeats_ahead(board.san(_best_move(i)))), lead)
+            return pick, lead
 
         live = live_provider is not None and live_provider()
         if (settled := settled_now()) is not None:
-            return settled_pick(settled)
+            return settled_pick(*settled)
         if play_out_record is not None and not play_out_record.played_out(parsed):
             best = play_out_record.best_first_move() if fallback else None
             if best is None:
@@ -2477,7 +2590,7 @@ def make_recommend_move_tool(
         # the dominance check can't confirm a move at a shallow depth the
         # model picked; it may go deeper, never below the floor.
         max_depth = _max_depth(settings_provider)
-        floor = min(_verification_depth(settings_provider), max_depth)
+        floor = _verification_floor(max_depth, settings_provider)
         raw_depth = input_.get(_DEPTH_KEY)
         try:
             depth = min(int(raw_depth), max_depth) if raw_depth is not None else SEARCH_DEPTH
@@ -2505,12 +2618,13 @@ def make_recommend_move_tool(
                 # at max depth a move outside the top lines is beaten by the
                 # best: no search of the move on its own
                 lines, cancelled = await cache.get_or_search_lines(
-                    engine_launcher, board.copy(stack=False), limit, _MIN_LINES, **search_kw,
+                    engine_launcher, board.copy(stack=False), limit, _MIN_LINES,
+                    forceable=True, **search_kw,
                 )
                 if cancelled:
                     return {_CANCELLED_KEY: True}
                 if (settled := settled_now()) is not None:
-                    return settled_pick(settled)
+                    return settled_pick(*settled)
                 top = [i for i in lines if i.get(_PV_KEY)]
                 best = top[0][_PV_KEY][0] if top else None
                 # a search of the move alone, as deep as these lines, rating it
@@ -2539,7 +2653,7 @@ def make_recommend_move_tool(
                 if cancelled:
                     return {_CANCELLED_KEY: True}
                 if (settled := settled_now()) is not None:
-                    return settled_pick(settled)
+                    return settled_pick(*settled)
             if blunder is not None:
                 other_info, alt = None, None
                 if live and (final or fallback):
@@ -2581,7 +2695,7 @@ def make_recommend_move_tool(
                     cache, engine_launcher, board, parsed, limit, **search_kw,
                 )
                 if not cancelled and (settled := settled_now()) is not None:
-                    return settled_pick(settled)
+                    return settled_pick(*settled)
                 searched = None if cancelled else (best_info, cand_info)
                 rival = _best_move(best_info) if searched else None
                 if (
