@@ -99,7 +99,10 @@ never reason from a misremembered board.
 - Legality: trust the position's legality claims; don't re-judge them in \
 your head. Unsure a move of your own is legal? Settle it with \
 `validate_move`.
-- Depth: a single search is evidence, not proof -- it can flip near-equal \
+- Timeliness: accuracy is non-negotiable, but timeliness matters too: \
+before you start, think the position through yourself, so that every call \
+checks something worth checking. The engine has the final word.
+- Depth:a single search is evidence, not proof -- it can flip near-equal \
 moves or miss deep tactics. Search at the default first, then trust the \
 result. When the top moves stay close or the line runs sharp, search \
 those deeper -- same `depth` across the candidates -- until one clearly \
