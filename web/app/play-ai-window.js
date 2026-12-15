@@ -597,6 +597,46 @@ export function setOnReanalyzeAi(fn) {
   reanalyzeHandler = fn;
 }
 
+// "Answer now" on a live recommend_move row: the handler asks the server to
+// stop the final check and ship its best line so far; resolves true when it
+// did (or already had), false when there is nothing to stop yet, null when
+// the request failed (already toasted). The button stays on false / null.
+const ANSWER_NOW_CLASS = "play-ai-answer-now";
+const ANSWER_NOW_LABEL = "Answer now";
+const ANSWER_NOW_NOT_YET = "Answer now (not yet)";
+const ANSWER_NOW_STOPPING = "Stopping...";
+let answerNowHandler = null;
+
+export function setOnAnswerNow(fn) {
+  answerNowHandler = fn;
+}
+
+function addAnswerNow(line) {
+  // compact, like the rows' other inline actions (buildToastActionButton)
+  const btn = buildToastActionButton({
+    label: ANSWER_NOW_LABEL,
+    onClick: async () => {
+      if (!answerNowHandler) return;
+      btn.disabled = true;
+      const stopped = await answerNowHandler();
+      if (stopped) {
+        btn.textContent = ANSWER_NOW_STOPPING;
+        return;
+      }
+      btn.disabled = false;
+      if (stopped === false) btn.textContent = ANSWER_NOW_NOT_YET;
+    },
+  });
+  btn.classList.add(ANSWER_NOW_CLASS);
+  line._head.append(btn);
+  line._answerNow = btn;
+}
+
+function removeAnswerNow(line) {
+  line._answerNow?.remove();
+  line._answerNow = null;
+}
+
 const titleFor = (label) => (label ? `${ANALYSIS_WINDOW_TITLE} (${label})` : ANALYSIS_WINDOW_TITLE);
 
 // `effort`: the reasoning effort in force, "" where none applies.
@@ -778,6 +818,7 @@ export function appendAiThinking(text, roundIndex = 0) {
 
 export function appendAiToolCall({
   round = 0, name, input, toolUseId, parentToolUseId = null, thinkingMs = null,
+  stoppable = false,
 }) {
   if (!inst.body || !name) return;
   withStickyBottom(() => {
@@ -810,6 +851,7 @@ export function appendAiToolCall({
     const head = document.createElement("div");
     head.className = TOOL_HEAD_CLASS;
     line.append(head);
+    line._head = head;
     const dot = document.createElement("span");
     dot.className = `${TOOL_DOT_CLASS} ${toolDotClass(name)}`;
     head.append(dot);
@@ -842,6 +884,7 @@ export function appendAiToolCall({
       details.hidden = !open;
       toggle.classList.toggle("is-open", open);
     });
+    if (stoppable) addAnswerNow(line);
     container.append(line);
     inst.body._runningRows.push(line);
     if (toolUseId) {
@@ -950,6 +993,14 @@ function markCleared(line, output) {
   line.classList.add(toolCallStateClass("cleared"));
 }
 
+// A pick from a check the user stopped early: badged with the depth it
+// reached (CSS reads data-depth).
+function markUnfinished(line, output) {
+  if (!isObject(output) || !output.unfinished) return;
+  if (output.depth != null) line._head.dataset.depth = output.depth;
+  line.classList.add(toolCallStateClass("unfinished"));
+}
+
 // A finished row's nested rows are done too, even one whose step never
 // reported its end (a failed search).
 function finishRow(line) {
@@ -984,12 +1035,14 @@ export function setAiToolCallResult({ toolUseId, output }) {
   const line = inst.body._toolCallNodes.get(toolUseId);
   if (!line || !line._outPre) return;
   finishRow(line);
+  removeAnswerNow(line);
   withStickyBottom(() => {
     line._outPre.textContent = formatToolOutput(output);
     line._outRow.hidden = false;
     markVerdict(line, verdictKind(output));
     attachVerdictProse(line, output);
     markCleared(line, output);
+    markUnfinished(line, output);
   });
 }
 
@@ -1003,6 +1056,7 @@ export function markAiToolCallFailed({ toolUseId, error, detail }) {
   const line = inst.body._toolCallNodes.get(toolUseId);
   if (!line) return;
   finishRow(line);
+  removeAnswerNow(line);
   const cls = toolCallStateClass(SUPERSEDED_ERRORS.has(error) ? "superseded" : "failed");
   // Idempotent: replay-on-reconnect can re-dispatch this event for the same
   // row; appending the suffix/gear twice would stack them.
@@ -1435,6 +1489,7 @@ export function markAiDone({
   // the terminal event (no ai_usage stream) still restores the count.
   if (usage) setAiUsage(usage);
   // A cancelled turn leaves rows unfinished; no later search is theirs.
+  for (const line of inst.body._runningRows) removeAnswerNow(line);
   inst.body._runningRows.length = 0;
   const slot = inst.body._terminal;
   withStickyBottom(() => {

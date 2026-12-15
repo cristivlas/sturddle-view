@@ -86,6 +86,8 @@ _EVENTS_KEY = "events"
 _RUNNING_KEY = "running"
 # Replay: ms since the in-flight turn began (null when none), to seed the timer.
 _ELAPSED_KEY = "elapsed_ms"
+# answer-now: the final check was stopped
+_FORCED_KEY = "forced"
 _ERROR_KEY = ERROR_KEY
 _IN_PROGRESS_ERROR = "in_progress"
 _WOULD_LEAVE_ERROR = "would_leave"
@@ -860,6 +862,14 @@ async def analysis_stop(request: Request) -> dict:
     with _runtime_error_is_bad_request():
         await hve.stop_analysis()
     return _OK
+
+
+@remote_router.post("/analysis/answer-now")
+async def analysis_answer_now(request: Request) -> dict:
+    """Stop the running final check and ship its best line so far.
+    `forced` false: nothing to stop yet."""
+    coord = ai_coordinator(request.app.state)
+    return {_FORCED_KEY: coord is not None and coord.answer_now()}
 
 
 @remote_router.post("/switch-sides")

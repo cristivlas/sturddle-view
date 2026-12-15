@@ -67,6 +67,7 @@ from ..llm import (
     strip_markdown_stream,
 )
 from ..llm.base import PROVIDER_OUTPUT_KEY, TOOL_RESULT_BLOCK
+from ..llm.prompts import RED_TEAM_WHEN_SLOT
 from ..llm.cancel import CancelToken
 from ..chess.san_patterns import SAN_CASTLE, SAN_PAWN_CAPTURE, SAN_PIECE_MOVE
 from ..llm.position_check import (
@@ -425,6 +426,8 @@ def _verdict_kind(verdict: str) -> str | None:
 # `delegate` is defined in this module (DELEGATE_TOOL_SPEC); the engine
 # tool names are imported from tools_engine (single source of truth).
 _DELEGATE_TOOL_NAME = "delegate"
+# ai_tool_call payload: the client offers "Answer now" on this call
+_STOPPABLE_KEY = "stoppable"
 
 
 # Declarative, not imperative: a "you do X" instruction invites small
@@ -449,7 +452,7 @@ _AIM_PREFIX = "Aim:"
 DELEGATE_TOOL_SPEC = ToolSpec(
     name=_DELEGATE_TOOL_NAME,
     description=(
-        "Red-team an idea's aim before committing to its first move: an "
+        f"Red-team an idea's aim{RED_TEAM_WHEN_SLOT}: an "
         "adversary looks for the opponent replies that stop the aim, tests "
         "each against the engine, and returns a verdict, holds or refuted "
         "with the reason."
@@ -502,13 +505,26 @@ def _without_line_moves(text: str, lines: Iterable[str], aim: str = "") -> str:
     line's first move is played from the live board, so it stays checked
     (claims bind to it) unless it is also a later move of another line. A
     pawn push reads as a bare square ('d4'), so it is blanked only when
-    numbered ('3.d4', '...d5'): unnumbered, it may be a piece-on-square
-    claim, which stays checked."""
-    sans = {
-        tok.rstrip(_SAN_CHECK_SUFFIX)
-        for line in lines for tok in _LINE_MOVE_NUMBER_RE.sub(" ", line).split()[1:]
-    } | {m.group(0).rstrip(_SAN_CHECK_SUFFIX) for m in _AIM_MOVE_RE.finditer(aim)}
+    numbered ('3.d4', '...d5') or the second half of a white-numbered pair
+    of line moves ('29.Kh2 d5', the first move kept): alone, it may be a
+    piece-on-square claim, which stays checked. The narrator's prose is
+    checked the same way."""
+    tokens = [
+        [tok.rstrip(_SAN_CHECK_SUFFIX) for tok in _LINE_MOVE_NUMBER_RE.sub(" ", line).split()]
+        for line in lines
+    ]
+    sans = {tok for toks in tokens for tok in toks[1:]} | {
+        m.group(0).rstrip(_SAN_CHECK_SUFFIX) for m in _AIM_MOVE_RE.finditer(aim)
+    }
     pushes = {san for san in sans if _BARE_SQUARE_RE.fullmatch(san)}
+    white = _san_run_re({tok for toks in tokens for tok in toks}, r"(?<![\d.])\d+\.(?!\.)\s*")
+    if pushes and white is not None:
+        # a push answering a white move of a line: blanked, the white move
+        # left to the patterns below
+        push = "|".join(re.escape(san) for san in pushes)
+        text = re.sub(
+            rf"({white.pattern})\s+(?:{push})[{_SAN_CHECK_SUFFIX}]?(?![\w-])", r"\1 ", text,
+        )
     for pattern in (
         _san_run_re(sans - pushes, f"(?:{_PROSE_MOVE_NUMBER})?"),
         _san_run_re(pushes, _PROSE_MOVE_NUMBER),
@@ -968,8 +984,11 @@ class _LoopConfig:
     # so the end-of-turn verifier fires on the chosen move.
     track_recommend: bool = False
     # Hold the first accepted recommend_move until a delegate verdict ran
-    # this turn. Only set when `delegate` is actually registered.
+    # this turn. Only set when `delegate` is actually registered, and off in
+    # a live game.
     enforce_red_team: bool = False
+    # the turn analyzes the live game's position (SearchCache.live)
+    live: bool = False
     # Theory reply for the turn (UCI). A recommend_move naming it skips the
     # red-team hold -- the book vetted it, not `delegate`.
     book_move_uci: str | None = None
@@ -1449,11 +1468,13 @@ class AIAnalysisCoordinator:
         game is in; prose naming it is linked to its line.
         """
         active = provider or self._provider
-        system_prompt = self._registry.render(
-            assemble_system_prompt(mode, tools=self._registry.specs())
-        )
         opening_user_content = user_message if user_message is not None else ""
         async with self._turn_lock(game_id):
+            # read with the board, under the lock: prompt and hold agree
+            live = self._search_cache is not None and self._search_cache.live()
+            system_prompt = self._registry.render(
+                assemble_system_prompt(mode, tools=self._registry.specs())
+            )
             self._task = asyncio.current_task()
             self._cancel_token = CancelToken()
             self._active_provider = active
@@ -1469,6 +1490,7 @@ class AIAnalysisCoordinator:
                     self._search_cache.clear()
                     self._search_cache_scope = scope
                 self._search_cache.clear_refuted()
+                self._search_cache.clear_forced()
             if self._play_out_record is not None:
                 self._play_out_record.clear()
             if self._turn_prep is not None:
@@ -1528,7 +1550,8 @@ class AIAnalysisCoordinator:
                         _RECOMMEND_NUDGE_PROMPTS[mode] if has_recommend_move else None
                     ),
                     track_recommend=has_recommend_move,
-                    enforce_red_team=has_recommend_move and has_delegate,
+                    enforce_red_team=has_recommend_move and has_delegate and not live,
+                    live=live,
                     book_move_uci=book_move_uci,
                     link_openings=True,
                 )
@@ -1719,7 +1742,7 @@ class AIAnalysisCoordinator:
         elif (
             st.truncations == 2 and pick_pending and not st.fallback
             and self._play_out_record is not None
-            and self._play_out_record.any_played_out()
+            and self._play_out_record.any_tried()
         ):
             st.fallback = True
             self._turn_fallback = True
@@ -1743,14 +1766,14 @@ class AIAnalysisCoordinator:
         yet: tell the narrator to recommend now, and from here recommend_move
         takes the best played-out move unconditionally (a player out of
         clock plays the best move found). Once, at the first such round with
-        something played out -- with nothing, no move could be taken."""
+        something tried -- with nothing, no move could be taken."""
         if (
             not config.track_recommend
             or st.fallback
             or st.recommended_uci is not None
             or config.max_rounds - round_index > FALLBACK_ROUNDS_LEFT
             or self._play_out_record is None
-            or not self._play_out_record.any_played_out()
+            or not self._play_out_record.any_tried()
         ):
             return
         log.info(
@@ -2081,6 +2104,12 @@ class AIAnalysisCoordinator:
                 "input": pending_tool.tool_input,
                 "tool_use_id": pending_tool.tool_use_id,
             }
+            if (
+                config.live and pending_tool.tool_name == RECOMMEND_MOVE_TOOL_NAME
+                and not refuse and repeat is None
+            ):
+                # its final check takes "Answer now" (answer_now)
+                tool_payload[_STOPPABLE_KEY] = True
             rnd.think_timer.spend_into(tool_payload)
             await emit(
                 Event(
@@ -2836,6 +2865,11 @@ class AIAnalysisCoordinator:
             # trace is noise -- log the message only.
             log.error("tool %s raised: %s", call.tool_name, exc)
             return {**tool_error(TOOL_FAILED_ERROR, str(exc)), TOOL_NAME_KEY: call.tool_name}
+
+    def answer_now(self) -> bool:
+        """Stops the running final check and ships its best line so far,
+        marked unfinished; False when there is none to stop yet."""
+        return self._search_cache is not None and self._search_cache.answer_now()
 
     async def cancel(self) -> None:
         """Cancel the running turn (if any), and any turn still waiting for

@@ -1447,3 +1447,15 @@ def _isolate_user_config(tmp_path, monkeypatch):
     # Shipped playbook text only: never the developer's own overrides.
     monkeypatch.setattr(pc_mod, "default_user_dir", lambda: tmp_path / "playbook")
     pc_mod.default_catalog.cache_clear()
+
+
+@pytest.fixture
+def root_yardstick(monkeypatch):
+    """play_out measures each step from the position's own search: tests of
+    the step logic script no searches for the engine's two best moves."""
+    from sturddle_view.play import tools_engine
+
+    async def root(cache, engine_launcher, board, move, root_info, after_cp, *args, **kw):
+        root_cp = tools_engine._mover_cp(root_info.get("score"), board.turn)
+        return (after_cp if root_cp is None else root_cp), False
+    monkeypatch.setattr(tools_engine, "_yardstick", root)

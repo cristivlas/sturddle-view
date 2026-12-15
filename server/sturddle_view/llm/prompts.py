@@ -97,12 +97,18 @@ in prose.
 position from memory -- one call settles what occupies a square, so you \
 never reason from a misremembered board.
 - Legality: trust the position's legality claims; don't re-judge them in \
-your head. Unsure a move is legal? Settle it with `validate_move`.
-- Depth: a single search is evidence, not proof -- it can flip near-equal \
+your head. Unsure a move of your own is legal? Settle it with \
+`validate_move`.
+- Timeliness: accuracy is non-negotiable, but timeliness matters too: \
+before you start, think the position through yourself, so that every call \
+checks something worth checking. The engine has the final word.
+- Depth:a single search is evidence, not proof -- it can flip near-equal \
 moves or miss deep tactics. Search at the default first, then trust the \
 result. When the top moves stay close or the line runs sharp, search \
 those deeper -- same `depth` across the candidates -- until one clearly \
-separates before you settle on it.
+separates before you settle on it. Once a deeper search leaves one move \
+clearly ahead, stop searching: a swing between earlier depths is what the \
+deeper search settled, not a reason for another.
 - Tools: a limited number of calls per turn -- spend them well. To weigh \
 several candidate moves, pass them together to `top_moves` in ONE call; \
 it searches each and ranks them best-first for the side to move, so you \
@@ -130,6 +136,12 @@ VERIFIER_PROMPT_RULES = _RULES_HEADER + _VERIFIER_OUTPUT_RULE + _SHARED_RULES
 # Appended to the commentator's message when the PGN shows the move played
 # is a blunder.
 PLAYED_BLUNDER_NOTE = "The move played is a blunder: {line} refutes it."
+# Appended to the commentator's message when the PGN records evals past the
+# position: facts only, the model judges them.
+PLAYED_EVALS_NOTE = (
+    "Recorded evals along the game (white-POV): {before} before the move "
+    "played, then after {side}'s next moves: {later}."
+)
 
 
 # Shared clauses both addenda spell out verbatim. The "silent tools"
@@ -147,6 +159,28 @@ _REPORT_LINE_RULE = (
 _BOOK_REPLY_EXEMPTION = (
     "Unless the user message gives a book reply, calculate before you choose. "
 )
+# Red-team pushes, live games drop them (render_red_team): the workflow's
+# step and delegate's "before committing" clause. slots stay raw in the
+# constants; the registry render fills them per read.
+RED_TEAM_STEP_SLOT = "{red_team_step}"
+RED_TEAM_WHEN_SLOT = "{red_team_when}"
+# slot -> (past, live)
+_RED_TEAM_FILLS = {
+    RED_TEAM_STEP_SLOT: (
+        "Red-team the strongest survivor's aim with `delegate`, then recommend its",
+        "Recommend the strongest survivor's",
+    ),
+    RED_TEAM_WHEN_SLOT: (" before committing to its first move", ""),
+}
+
+
+def render_red_team(text: str, live: bool) -> str:
+    """`text` with its red-team slots filled for a live game or not."""
+    for slot, (past, now) in _RED_TEAM_FILLS.items():
+        text = text.replace(slot, now if live else past)
+    return text
+
+
 # The search the prose narrates: ideas played out against the engine, the
 # best-scoring survivor recommended.
 _IDEAS_WORKFLOW = (
@@ -160,8 +194,7 @@ _IDEAS_WORKFLOW = (
     "Play each out with `play_out`, one move at a time against the "
     "opponent's best reply -- steps of different ideas can go in one round "
     "-- and repair or drop an idea where it breaks. "
-    "Red-team the strongest survivor's aim with `delegate`, then recommend "
-    "its first move with a single `recommend_move`: the best-scoring move "
+    f"{RED_TEAM_STEP_SLOT} first move with a single `recommend_move`: the best-scoring move "
     "that survived its play-out wins. If the result says a stronger move "
     "exists, play out another idea to find it. Then explain the move: give "
     'its SAN, call it "the recommended move", never "submitted", and say '

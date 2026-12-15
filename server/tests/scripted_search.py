@@ -35,3 +35,4 @@ def scripted_search(script: SearchScript, calls: list[tuple[str, str | None]]):
             "pv": [chess.Move.from_uci(uci) for uci in pv],
         }, False
     return fake_search
+
