@@ -346,6 +346,7 @@ def _record(*first_moves: tuple[chess.Move, int]) -> PlayOutRecord:
     record = PlayOutRecord()
     for move, cp in first_moves:
         record.note_first_move(move, cp)
+        record.note_survivor(move)
     return record
 
 
@@ -417,7 +418,7 @@ async def test_fallback_replaces_an_unplayed_move_with_the_best_played_out(monke
     record = _record((_E4, 10), (_D4, 40))
     out = await _gated_tool(record, fallback=True)({"move": "Nf3"}, cancel_token=CancelToken())
     assert out.get("ok") is True and out["uci"] == "d2d4", out
-    assert "Nf3 was not played out" in out["note"]
+    assert "Nf3 has no play-out that held" in out["note"]
     assert "weaker_than_best" not in out
 
 
@@ -507,3 +508,14 @@ async def test_final_check_searches_a_move_a_deep_solo_search_rates_above_the_li
     tool, _solos = _final_check(monkeypatch, solo_depth=max_depth, solo_cp=150)
     out = await tool({"move": "e4"}, cancel_token=CancelToken())
     assert out["ok"] and out["san"] == "e4"
+
+
+@pytest.mark.asyncio
+async def test_a_move_whose_play_out_failed_is_rejected_unsearched(monkeypatch):
+    searches: list = []
+    monkeypatch.setattr(tools_engine, "_run_one_search", _scripted_search("g1f3", 30, 30, searches))
+    record = PlayOutRecord()
+    record.note_first_move(_NF3, -200)  # tried, its step failed
+    out = await _gated_tool(record)({"move": "Nf3"}, cancel_token=CancelToken())
+    assert out["error"] == "recommendation_rejected" and "failed its play-out" in out["reason"]
+    assert searches == []

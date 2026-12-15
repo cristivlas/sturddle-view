@@ -8,13 +8,15 @@ Pins the contract the skin-in-the-game design rests on
 - one line per idea, continued by the same label; a new idea starts from the
   live position,
 - a step that drops the mover's eval past PLAY_OUT_MARGIN_CP fails and is not
-  kept, yet its first move still counts as played out,
+  kept; its first move is tried, not played out,
 - a mating move ends the line; the record ranks first moves by eval after,
 - a search of the live position (the board shows its arrow) is reported as
   a progress step first, so the panel names the move the arrow shows.
 
 Searches come from a scripted _run_one_search (side-to-move POV), so the
-real SearchCache and step logic run without an engine.
+real SearchCache and step logic run without an engine. The drop is measured
+from the position's own search here; the yardstick from the engine's two
+best moves has its own tests (test_play_out_yardstick.py).
 """
 from __future__ import annotations
 
@@ -43,6 +45,8 @@ from sturddle_view.play.playbook_tags import (
 from sturddle_view.play.sacrifices import PATTERN_GREEK_GIFT
 
 from .scripted_search import epd_after, scripted_search
+
+pytestmark = pytest.mark.usefixtures("root_yardstick")
 
 
 # Start: White +30. After 1.e4 the engine answers ...e5 (White +25: a 5cp
@@ -112,7 +116,7 @@ async def test_new_idea_starts_from_the_live_position(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_failed_step_is_not_kept_but_counts_as_played_out(monkeypatch):
+async def test_failed_step_is_not_kept_and_only_tried(monkeypatch):
     record = PlayOutRecord()
     board = chess.Board()
     tool, _bus = _tool(monkeypatch, board, record)
@@ -123,7 +127,8 @@ async def test_failed_step_is_not_kept_but_counts_as_played_out(monkeypatch):
     # The refutation shows, but the line stays at the live position.
     assert out["line"] == "1.f3 e5"
     assert out["fen"] == board.fen()
-    assert record.played_out(chess.Move.from_uci("f2f3"))
+    assert record.tried(chess.Move.from_uci("f2f3"))
+    assert not record.played_out(chess.Move.from_uci("f2f3"))
     # The next move of that idea is again a first move from the start.
     retry = await _step(tool, "f3 idea", "e4")
     assert retry["line"] == "1.e4 e5"
@@ -238,7 +243,7 @@ def test_record_ranks_first_moves_by_eval_after():
     record.note_first_move(d4, 5)  # a worse retry keeps the best eval
     assert record.best_first_move() == d4
     record.clear()
-    assert not record.any_played_out()
+    assert not record.any_tried()
 
 
 @pytest.mark.asyncio

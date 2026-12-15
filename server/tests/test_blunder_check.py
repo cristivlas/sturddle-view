@@ -30,7 +30,7 @@ def _game(board: chess.Board, move: str, reply: str, before: dict | None, after:
     scratch = board.copy()
     played = scratch.parse_san(move)
     scratch.push(played)
-    return PlayedGame(played, scratch.parse_san(reply), before, after)
+    return PlayedGame(played, scratch.parse_san(reply), (before, None, after))
 
 
 async def _find(board: chess.Board, move: chess.Move, game: PlayedGame | None = None):

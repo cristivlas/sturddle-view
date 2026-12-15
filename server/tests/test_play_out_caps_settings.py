@@ -225,6 +225,7 @@ def test_grant_is_spent_past_the_settings_cap():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("root_yardstick")
 async def test_play_out_refuses_an_idea_past_the_settings_cap(monkeypatch):
     tool = _tool(monkeypatch, _settings(ai_max_ideas=1))
     assert "error" not in await _step(tool, "a", "e4")
@@ -232,6 +233,7 @@ async def test_play_out_refuses_an_idea_past_the_settings_cap(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("root_yardstick")
 async def test_play_out_stops_an_idea_at_the_settings_move_cap(monkeypatch):
     tool = _tool(monkeypatch, _settings(ai_play_out_max_moves=1))
     assert "error" not in await _step(tool, "e4 idea", "e4")
@@ -242,6 +244,7 @@ async def test_play_out_stops_an_idea_at_the_settings_move_cap(monkeypatch):
 
 @pytest.mark.parametrize("margin, failed", [(129, True), (130, False), (200, False)])
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("root_yardstick")
 async def test_play_out_fails_a_step_past_the_settings_margin(monkeypatch, margin, failed):
     # 1.f3 drops 130cp
     out = await _step(_tool(monkeypatch, _settings(ai_play_out_margin=margin)), "f3", "f3")
@@ -250,6 +253,7 @@ async def test_play_out_fails_a_step_past_the_settings_margin(monkeypatch, margi
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("root_yardstick")
 async def test_play_out_searches_at_the_settings_depth(monkeypatch):
     tool = _tool(monkeypatch, _settings(ai_play_out_depth=6))
     log: list = []

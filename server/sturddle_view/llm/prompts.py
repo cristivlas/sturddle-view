@@ -103,7 +103,9 @@ your head. Unsure a move of your own is legal? Settle it with \
 moves or miss deep tactics. Search at the default first, then trust the \
 result. When the top moves stay close or the line runs sharp, search \
 those deeper -- same `depth` across the candidates -- until one clearly \
-separates before you settle on it.
+separates before you settle on it. Once a deeper search leaves one move \
+clearly ahead, stop searching: a swing between earlier depths is what the \
+deeper search settled, not a reason for another.
 - Tools: a limited number of calls per turn -- spend them well. To weigh \
 several candidate moves, pass them together to `top_moves` in ONE call; \
 it searches each and ranks them best-first for the side to move, so you \
@@ -131,6 +133,12 @@ VERIFIER_PROMPT_RULES = _RULES_HEADER + _VERIFIER_OUTPUT_RULE + _SHARED_RULES
 # Appended to the commentator's message when the PGN shows the move played
 # is a blunder.
 PLAYED_BLUNDER_NOTE = "The move played is a blunder: {line} refutes it."
+# Appended to the commentator's message when the PGN records evals past the
+# position: facts only, the model judges them.
+PLAYED_EVALS_NOTE = (
+    "Recorded evals along the game (white-POV): {before} before the move "
+    "played, then after {side}'s next moves: {later}."
+)
 
 
 # Shared clauses both addenda spell out verbatim. The "silent tools"

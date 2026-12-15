@@ -85,6 +85,7 @@ def _coordinator(monkeypatch, provider, record: PlayOutRecord, *, played: list[s
     async def play_out(input_, *, cancel_token):
         move = board.parse_san(input_["move"])
         record.note_first_move(move, 20)
+        record.note_survivor(move)
         record.admit(input_["idea"])
         played.append(input_["move"])
         return {"idea": input_["idea"], "move": input_["move"], "reply": "e5"}
@@ -135,7 +136,7 @@ async def test_fallback_takes_the_played_out_move_without_a_hold(monkeypatch):
     accepted = outputs["r2"]
     assert accepted["ok"] is True and accepted["uci"] == "e2e4"
     assert accepted["weaker_than_best"] is True
-    assert "Nc3 was not played out" in accepted["note"]
+    assert "Nc3 has no play-out that held" in accepted["note"]
     # No red-team hold in fallback, though delegate is registered.
     assert not [e for e in events if e.payload.get("error") == "red_team_first"]
     done = events[-1].payload
@@ -209,7 +210,7 @@ async def test_play_out_record_is_cleared_at_turn_start(monkeypatch):
     await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT, max_tool_rounds=2)
     await _drain(queue)
 
-    assert not record.any_played_out()
+    assert not record.any_tried()
 
 
 @pytest.mark.asyncio

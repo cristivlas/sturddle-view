@@ -505,13 +505,26 @@ def _without_line_moves(text: str, lines: Iterable[str], aim: str = "") -> str:
     line's first move is played from the live board, so it stays checked
     (claims bind to it) unless it is also a later move of another line. A
     pawn push reads as a bare square ('d4'), so it is blanked only when
-    numbered ('3.d4', '...d5'): unnumbered, it may be a piece-on-square
-    claim, which stays checked."""
-    sans = {
-        tok.rstrip(_SAN_CHECK_SUFFIX)
-        for line in lines for tok in _LINE_MOVE_NUMBER_RE.sub(" ", line).split()[1:]
-    } | {m.group(0).rstrip(_SAN_CHECK_SUFFIX) for m in _AIM_MOVE_RE.finditer(aim)}
+    numbered ('3.d4', '...d5') or the second half of a white-numbered pair
+    of line moves ('29.Kh2 d5', the first move kept): alone, it may be a
+    piece-on-square claim, which stays checked. The narrator's prose is
+    checked the same way."""
+    tokens = [
+        [tok.rstrip(_SAN_CHECK_SUFFIX) for tok in _LINE_MOVE_NUMBER_RE.sub(" ", line).split()]
+        for line in lines
+    ]
+    sans = {tok for toks in tokens for tok in toks[1:]} | {
+        m.group(0).rstrip(_SAN_CHECK_SUFFIX) for m in _AIM_MOVE_RE.finditer(aim)
+    }
     pushes = {san for san in sans if _BARE_SQUARE_RE.fullmatch(san)}
+    white = _san_run_re({tok for toks in tokens for tok in toks}, r"(?<![\d.])\d+\.(?!\.)\s*")
+    if pushes and white is not None:
+        # a push answering a white move of a line: blanked, the white move
+        # left to the patterns below
+        push = "|".join(re.escape(san) for san in pushes)
+        text = re.sub(
+            rf"({white.pattern})\s+(?:{push})[{_SAN_CHECK_SUFFIX}]?(?![\w-])", r"\1 ", text,
+        )
     for pattern in (
         _san_run_re(sans - pushes, f"(?:{_PROSE_MOVE_NUMBER})?"),
         _san_run_re(pushes, _PROSE_MOVE_NUMBER),
@@ -1729,7 +1742,7 @@ class AIAnalysisCoordinator:
         elif (
             st.truncations == 2 and pick_pending and not st.fallback
             and self._play_out_record is not None
-            and self._play_out_record.any_played_out()
+            and self._play_out_record.any_tried()
         ):
             st.fallback = True
             self._turn_fallback = True
@@ -1753,14 +1766,14 @@ class AIAnalysisCoordinator:
         yet: tell the narrator to recommend now, and from here recommend_move
         takes the best played-out move unconditionally (a player out of
         clock plays the best move found). Once, at the first such round with
-        something played out -- with nothing, no move could be taken."""
+        something tried -- with nothing, no move could be taken."""
         if (
             not config.track_recommend
             or st.fallback
             or st.recommended_uci is not None
             or config.max_rounds - round_index > FALLBACK_ROUNDS_LEFT
             or self._play_out_record is None
-            or not self._play_out_record.any_played_out()
+            or not self._play_out_record.any_tried()
         ):
             return
         log.info(

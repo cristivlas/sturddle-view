@@ -48,7 +48,6 @@ from .api import tournaments as tournaments_api
 from .api import wallpaper as wallpaper_api
 from .api import ws as ws_api
 from .api._ai_kick import ai_coordinator, live_playbook
-from .chess.board import PLIES_PER_MOVE
 from .config import (
     LOOPBACK_HOST,
     PROVIDER_ANTHROPIC,
@@ -66,7 +65,7 @@ from .engines import EngineRegistry, resolve_analysis, resolve_selected
 from .env_utils import env_int
 from .events import EVT_REMOTE_CONNECTED, Event, EventBus
 from .llm import CannedProvider, LLMProvider, ToolRegistry
-from .llm.prompts import PLAYED_BLUNDER_NOTE, render_red_team
+from .llm.prompts import PLAYED_BLUNDER_NOTE, PLAYED_EVALS_NOTE, render_red_team
 from .llm.anthropic import AnthropicProvider
 from .llm.gemini import GeminiProvider
 from .llm.ollama import DEFAULT_BASE_URL as _DEFAULT_OLLAMA_BASE_URL, OllamaProvider
@@ -103,6 +102,7 @@ from .play.tools_engine import (
     TEST_AIM_TOOL_SPEC,
     TOP_MOVES_TOOL_SPEC,
     VALIDATE_MOVE_TOOL_SPEC,
+    PGN_EVALS,
     PlayedGame,
     PlayOutRecord,
     SearchCache,
@@ -119,6 +119,7 @@ from .play.tools_engine import (
     make_top_moves_tool,
     make_validate_move_tool,
     played_blunder,
+    recorded_evals,
     refutation_san,
 )
 from .play.tools_openings import (
@@ -668,7 +669,7 @@ def _setup_ai(app: FastAPI) -> None:
             return None
         return PlayedGame(
             move, hve.view_move_at(ply + 1),
-            hve.view_eval_at(ply), hve.view_eval_at(ply + PLIES_PER_MOVE),
+            tuple(hve.view_eval_at(ply + i) for i in range(PGN_EVALS)),
         )
 
     # No move recorded past the position: its future is unknown, whatever the mode.
@@ -698,16 +699,26 @@ def _setup_ai(app: FastAPI) -> None:
             render_caps(text, play_out_caps(app.state.settings)), _ai_live_provider(),
         )
 
-    # Viewed game: a move played that the PGN shows as a blunder is left out
-    # of every search this turn, and the commentator is told so.
+    # Viewed game: the commentator gets the PGN's evals along the game; a
+    # move played that they show as a blunder is left out of every search
+    # this turn, and the commentator is told so.
     def _ai_turn_prep() -> str | None:
         board = _ai_board_provider()
         game = _ai_game_provider()
-        blunder = played_blunder(board, game) if board is not None else None
-        if blunder is None:
+        if board is None:
             return None
-        ai_search_cache.refute(board, game.move, blunder)
-        return PLAYED_BLUNDER_NOTE.format(line=refutation_san(board, blunder))
+        notes = []
+        evals = recorded_evals(game)
+        if evals:
+            notes.append(PLAYED_EVALS_NOTE.format(
+                side=chess.COLOR_NAMES[not board.turn].capitalize(),
+                before=evals[0], later=", ".join(evals[1:]),
+            ))
+        blunder = played_blunder(board, game)
+        if blunder is not None:
+            ai_search_cache.refute(board, game.move, blunder)
+            notes.append(PLAYED_BLUNDER_NOTE.format(line=refutation_san(board, blunder)))
+        return "\n".join(notes) or None
 
     # Narrator/verifier split (docs/ai-analysis-spec.md): the narrator
     # plays its ideas out, delegates and recommends, but never gets a free
