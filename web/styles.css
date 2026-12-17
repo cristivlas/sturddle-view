@@ -2476,7 +2476,7 @@ body .side-popover.popover-floating {
    every line: the vendor's butt-ended secondary would leave a stacked round
    end showing. */
 .cm-chessboard .arrow { filter: drop-shadow(0 0 1px #333) drop-shadow(0 0 2px rgba(255, 255, 255, 0.7)); }
-.cm-chessboard .arrow .arrow-line { stroke-linecap: round; opacity: 0.45; }
+.cm-chessboard .arrow .arrow-line { stroke-linecap: round; opacity: var(--sb-arrow-opacity, 0.45); }
 .cm-chessboard .arrow-success .arrow-head { fill: var(--sb-arrow); }
 .cm-chessboard .arrow-success .arrow-line { stroke: var(--sb-arrow); }
 .cm-chessboard .arrow-secondary .arrow-head { fill: var(--sb-arrow-secondary); }
@@ -2500,32 +2500,41 @@ body .side-popover.popover-floating {
 .cm-chessboard.sturddle-board.border-type-frame .board .border { fill: var(--sb-light); stroke: none; }
 .cm-chessboard.sturddle-board.border-type-frame .board .border-inner { fill: var(--sb-dark); stroke: var(--sb-dark); stroke-width: 0.7%; }
 .cm-chessboard.sturddle-board .coordinates .coordinate { fill: var(--sb-dark); }
-.cm-chessboard.sturddle-board .coordinates .coordinate.black { fill: var(--sb-light); }
-.cm-chessboard.sturddle-board .coordinates .coordinate.white { fill: var(--sb-dark); }
+.cm-chessboard.sturddle-board .coordinates .coordinate.black { fill: var(--sb-coord-on-dark, var(--sb-light)); }
+.cm-chessboard.sturddle-board .coordinates .coordinate.white { fill: var(--sb-coord-on-light, var(--sb-dark)); }
 /* Markers, readable on both square colors. */
 .cm-chessboard.sturddle-board .markers .marker.marker-frame { stroke: var(--sb-marker); }
 .cm-chessboard.sturddle-board .markers .marker.marker-dot { stroke: var(--sb-marker); fill: var(--sb-marker); opacity: 0.65; }
 
-/* Staunty: staunty pieces (set in board-styles.js) over navy squares. Dark =
-   the tournament selected-row color; light is that navy lifted to slate. */
+/* Staunty: staunty pieces (set in board-styles.js) over steel-blue squares,
+   light enough for the gray black pieces to stand out. */
 .cm-chessboard.sturddle-staunty {
-  --sb-dark: #2a3a4a;
-  --sb-light: rgb(112, 134, 134);
-  --sb-marker: turquoise;
-  --sb-arrow: var(--theme-arrow, turquoise);
-  --sb-arrow-secondary: var(--theme-arrow-secondary, rgb(18, 82, 179));
-  --sb-arrow-alt: var(--theme-arrow-alt, #f59e0b);
+  --sb-dark: #7393a7;
+  --sb-light: #c9d6d6;
+  --sb-marker: #005f73;
+  --sb-coord-on-dark: #fff;
+  --sb-coord-on-light: #005f73;
+  --sb-arrow: var(--theme-arrow, #003f5c);
+  --sb-arrow-secondary: var(--theme-arrow-secondary, #8a2f00);
+  --sb-arrow-alt: var(--theme-arrow-alt, #4b1d8f);
 }
 
-/* Wine: classic pieces over a darkish wine board. */
+/* Wine: classic pieces over a soft wine board. */
 .cm-chessboard.sturddle-wine {
-  --sb-dark: #743042;
-  --sb-light: #c3a3aa;
-  --sb-wine-gold: #facc15;
-  --sb-arrow: var(--theme-arrow, var(--sb-wine-gold));
-  --sb-arrow-secondary: var(--theme-arrow-secondary, #d97706);
-  --sb-arrow-alt: var(--theme-arrow-alt, #a3e635);
-  --sb-marker: var(--sb-wine-gold);
+  --sb-dark: #9c5567;
+  --sb-light: #ead9d6;
+  --sb-marker: #3b0a1a;
+  --sb-arrow: var(--theme-arrow, #ffc61a);
+  --sb-arrow-secondary: var(--theme-arrow-secondary, #4a0a20);
+  --sb-arrow-alt: var(--theme-arrow-alt, #c9701a);
+  --sb-arrow-opacity: 0.85;
+  --sb-arrow-outline: #4a0a20;
+}
+/* Gold needs a dark edge on the light squares; stacked soft shadows give
+   one, as unblurred ones alias. */
+.cm-chessboard.sturddle-wine .arrow-success {
+  filter: drop-shadow(0 0 1px var(--sb-arrow-outline)) drop-shadow(0 0 1px var(--sb-arrow-outline))
+    drop-shadow(0 0 1px var(--sb-arrow-outline));
 }
 .clock-row .clock-name {
   font-size: 0.8125rem;

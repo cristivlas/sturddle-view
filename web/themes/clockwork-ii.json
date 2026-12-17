@@ -15,9 +15,5 @@
     "studioRight": 10
   },
   "board": "sturddle-staunty",
-  "boardFade": 0,
-  "arrows": {
-    "engine": "#f5f0e1",
-    "ai": "#7cc4ff"
-  }
+  "boardFade": 0
 }
