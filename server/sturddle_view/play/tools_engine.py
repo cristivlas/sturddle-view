@@ -1558,6 +1558,20 @@ def _legal_moves_for_piece(board: chess.Board, piece_type: int) -> list[str]:
     ]
 
 
+_LEGAL_MOVES_KEY = "legal_moves"
+
+
+def _move_error(board: chess.Board, raw: str, kind: str, detail: str) -> dict:
+    """A move parse failure; an illegal move also hands back the legal moves
+    for the piece the model meant, so it picks a real one instead of guessing."""
+    err = tool_error(kind, detail)
+    if kind == _ILLEGAL_MOVE:
+        piece_type = _intended_piece_type(board, _strip_move_prefix(raw))
+        if piece_type is not None:
+            err[_LEGAL_MOVES_KEY] = _legal_moves_for_piece(board, piece_type)
+    return err
+
+
 def _parse_candidate_move(board: chess.Board, raw: str) -> tuple[chess.Move | None, dict | None]:
     """Try UCI then SAN. Returns (move, None) on success, (None, error_entry)
     on failure. Error entry carries `move_input` so the model can match
@@ -2726,14 +2740,7 @@ def make_recommend_move_tool(
             return tool_error(INVALID_INPUT_ERROR, MOVE_EMPTY_DETAIL)
         parsed, kind, detail = _parse_move_or_error(board, _strip_move_prefix(raw))
         if parsed is None:
-            err = tool_error(kind, detail)
-            # On an illegal move, hand back the legal moves for the piece the
-            # model meant -- so it picks a real one instead of guessing again.
-            if kind == _ILLEGAL_MOVE:
-                piece_type = _intended_piece_type(board, _strip_move_prefix(raw))
-                if piece_type is not None:
-                    err["legal_moves"] = _legal_moves_for_piece(board, piece_type)
-            return err
+            return _move_error(board, raw, kind, detail)
         # Theory needs no dominance check: the book move ships unsearched.
         if (
             book_move_provider is not None
@@ -3068,6 +3075,9 @@ _IDEA_DONE_DETAIL = (
 )
 _LINE_OVER_ERROR = "line_over"
 _LINE_OVER_DETAIL = "this idea's line has ended the game; play out another idea"
+_LINE_CONTINUES_NOTE = (
+    "This idea's label continues its line (`line`): your move is played after it."
+)
 _STEP_FAILED_REASON = (
     "{san} drops the eval and is not kept; the line stays where it was. "
     "Replace {san} or drop the idea."
@@ -3182,7 +3192,15 @@ def make_play_out_tool(
             return tool_error(_IDEA_DONE_ERROR, _IDEA_DONE_DETAIL.format(moves=caps.max_moves))
         move, kind, detail = parse_move_reporting(line.board, raw)
         if move is None:
-            return {**tool_error(kind, detail), FEN_KEY: line.board.fen()}
+            # a step kept without a reply leaves the line on the opponent's turn
+            own_turn = line.board.turn == board.turn
+            err = _move_error(line.board, raw, kind, detail) if own_turn else tool_error(kind, detail)
+            err[FEN_KEY] = line.board.fen()
+            if line.moves:
+                # the model may think the label restarts the idea
+                err[LINE_KEY] = _numbered_san(board, line.moves)
+                err[_NOTE_KEY] = _LINE_CONTINUES_NOTE
+            return err
         mover = line.board.turn
         after = line.board.copy()
         after.push(move)
