@@ -131,9 +131,9 @@ async def test_dominated_candidate_rejected(tmp_path: Path):
     tool = _tool(engine_path, board)
     out = await tool({"move": "Nf3", "depth": 20}, cancel_token=CancelToken())
     assert out.get("error") == "recommendation_rejected", out
-    assert "stronger move exists" in out["reason"]
-    assert "e4" not in out["reason"]
-    assert "engine_best_san" not in out and "engine_best_move" not in out
+    # the stronger move is named, in the reason and its own field
+    assert "stronger move exists: e4" in out["reason"]
+    assert out["engine_best"] == "e4"
     assert out["engine_best_score"]["score_cp"] == 80
 
 

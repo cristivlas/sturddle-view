@@ -65,6 +65,7 @@ from ..llm import (
     open_transcript,
     split_narrator_steers,
     strip_markdown_stream,
+    turn_request,
 )
 from ..llm.base import PROVIDER_OUTPUT_KEY, TOOL_RESULT_BLOCK
 from ..llm.prompts import RED_TEAM_WHEN_SLOT
@@ -147,7 +148,7 @@ BoardProvider = Callable[[], chess.Board | None]
 # End-of-turn verifier; returns payload for ai_recommendation, or None.
 RecommendVerifier = Callable[[chess.Move, int | None, CancelToken], Awaitable[dict | None]]
 # Runs at turn start, once the search cache is fresh; what it returns is
-# appended to the opening user message.
+# appended to the turn's position data.
 TurnPrep = Callable[[], str | None]
 # What else the searches depend on (the analysis engine and its options):
 # a turn keeps the last turn's searches only while it and the position hold.
@@ -376,7 +377,7 @@ _VERIFIER_VERDICT_NUDGE = (
 )
 
 # Label introducing the narrator's question in the verifier's user
-# message, below the inherited position context.
+# message (its position context is in the system prompt).
 _VERIFIER_QUESTION_LABEL = "Question to verify:"
 
 
@@ -1390,9 +1391,9 @@ class AIAnalysisCoordinator:
         # sub-runs (delegate) reuse the same per-turn provider instead of
         # the default. None outside a turn.
         self._active_provider: LLMProvider | None = None
-        # Opening user message of the turn (FEN, side-to-move, moves).
-        # Lets verifier sub-runs ground their tool calls in the same
-        # position the narrator sees. Empty outside a turn.
+        # The turn's position data (FEN, side-to-move, moves), narrator
+        # steers stripped. Lets verifier sub-runs ground their tool calls
+        # in the same position the narrator sees. Empty outside a turn.
         self._turn_context: str = ""
         # True when this turn carries the opening-theory steer: prose may
         # cite off-board sibling-variation moves, so board-legality checks
@@ -1438,7 +1439,7 @@ class AIAnalysisCoordinator:
         game_id: str | None = None,
         provider: LLMProvider | None = None,
         mode: PromptMode = "coach",
-        user_message: str | None = None,
+        position_data: str | None = None,
         book_move_uci: str | None = None,
         book_alternatives: tuple[str, ...] = (),
         opening: Opening | None = None,
@@ -1454,11 +1455,11 @@ class AIAnalysisCoordinator:
         hangs. `max_tool_rounds`/`verifier_max_rounds` default to the
         env-backed module caps; the UI overrides them per turn.
 
-        `user_message` carries the game context (FEN + SAN history) the
-        agent needs to actually analyze something. Built by the caller
-        (`api/ai.py` for live play) via `build_initial_user_message`.
-        None falls back to an empty user message for tests that don't
-        care about position context.
+        `position_data` carries the game context (FEN + SAN history) the
+        agent needs to actually analyze something, in the system prompt;
+        the user message is only the mode's request (turn_request). Built
+        by the caller (`api/_ai_kick.py`) via `build_position_data`. None
+        leaves it out, for tests that don't care about position context.
 
         `book_move_uci` is the theory reply the caller found for the
         position: a `recommend_move` of it is accepted without the
@@ -1468,13 +1469,11 @@ class AIAnalysisCoordinator:
         game is in; prose naming it is linked to its line.
         """
         active = provider or self._provider
-        opening_user_content = user_message if user_message is not None else ""
+        position_data = position_data or ""
+        request = turn_request(mode)
         async with self._turn_lock(game_id):
             # read with the board, under the lock: prompt and hold agree
             live = self._search_cache is not None and self._search_cache.live()
-            system_prompt = self._registry.render(
-                assemble_system_prompt(mode, tools=self._registry.specs())
-            )
             self._task = asyncio.current_task()
             self._cancel_token = CancelToken()
             self._active_provider = active
@@ -1496,13 +1495,18 @@ class AIAnalysisCoordinator:
             if self._turn_prep is not None:
                 note = self._turn_prep()
                 if note:
-                    opening_user_content += note + "\n"
+                    position_data += note + "\n"
+            system_prompt = self._registry.render(
+                assemble_system_prompt(
+                    mode, tools=self._registry.specs(),
+                    prompt_rules=active.prompt_rules, position_data=position_data,
+                    prompt_swaps=active.prompt_swaps,
+                )
+            )
             # turn_context grounds verifier sub-runs. Strip the narrator-only
             # steers: opening steers name tools the verifier registry lacks,
             # the playbook line is strategy prose that would only bias it.
-            turn_context, self._opening_turn = split_narrator_steers(
-                opening_user_content
-            )
+            turn_context, self._opening_turn = split_narrator_steers(position_data)
             self._turn_context = turn_context
             self._turn_book_move = book_move_uci
             self._turn_openings = {opening.name: opening} if opening else {}
@@ -1516,7 +1520,7 @@ class AIAnalysisCoordinator:
             self._turn_usage = None
             self._turn_clock.start()
             self._turn_fallback = False
-            messages: list[Message] = [{"role": "user", "content": opening_user_content}]
+            messages: list[Message] = [{"role": "user", "content": request}]
             tool_schemas = self._registry.schemas() or None
             has_recommend_move = any(
                 t.get("name") == RECOMMEND_MOVE_TOOL_NAME
@@ -1535,7 +1539,7 @@ class AIAnalysisCoordinator:
                     "tools": [t.get("name") for t in tool_schemas] if tool_schemas else [],
                 })
                 await transcript.system_prompt(system_prompt)
-                await transcript.user_message(opening_user_content)
+                await transcript.user_message(request)
                 config = _LoopConfig(
                     mode=mode,
                     registry=self._registry,
@@ -2610,19 +2614,18 @@ class AIAnalysisCoordinator:
         if self._verifier_registry is None:
             return VerifierResult("")
         provider = self._active_provider or self._provider
-        system_prompt = self._verifier_registry.render(
-            assemble_system_prompt(_VERIFIER_MODE, tools=self._verifier_registry.specs())
-        )
-        tool_schemas = self._verifier_registry.schemas() or None
         # Ground the verifier in the same position the narrator sees;
         # without it the model has no FEN/side-to-move and can't form a
         # tool call, so it begs for the position instead of verifying.
-        if self._turn_context:
-            user_content = (
-                f"{self._turn_context}\n{_VERIFIER_QUESTION_LABEL} {question}"
+        system_prompt = self._verifier_registry.render(
+            assemble_system_prompt(
+                _VERIFIER_MODE, tools=self._verifier_registry.specs(),
+                prompt_rules=provider.prompt_rules, position_data=self._turn_context,
+                prompt_swaps=provider.prompt_swaps,
             )
-        else:
-            user_content = question
+        )
+        tool_schemas = self._verifier_registry.schemas() or None
+        user_content = f"{_VERIFIER_QUESTION_LABEL} {question}"
         messages: list[Message] = [{"role": "user", "content": user_content}]
         async with open_transcript() as transcript:
             await transcript.turn_start({

@@ -170,7 +170,7 @@ async def test_coordinator_writes_full_turn_to_transcript(monkeypatch, tmp_path)
     ])
     coord = AIAnalysisCoordinator(bus, provider)
 
-    await coord.run(game_id="g1", user_message="FEN: ...")
+    await coord.run(game_id="g1", position_data="FEN: ...")
     assert target.exists()
 
     content = target.read_text("utf-8")

@@ -157,7 +157,7 @@ def render_playbook(
 
 def structural_playbook(situation: Situation, catalog: Catalog | None = None) -> str | None:
     """The structural themes (formation, imbalance, bishops, ...) and the
-    sacrifice notes for the opening message, or None with neither. No
+    sacrifice notes for the position data, or None with neither. No
     verdict: the standing, margin and combo text and the repetition note
     stay behind the `plan` tool, so nothing is concluded before the model
     looks. The sacrifice notes ride here too: left to the optional tool,

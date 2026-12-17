@@ -86,7 +86,7 @@ async def test_first_step_returns_the_reply_and_the_drop(monkeypatch):
         "idea": "e4, aim d4", "move": "e4", "reply": "e5", "line": "1.e4 e5",
         "eval_before": {"score_cp": 30, "score_pawns": 0.3, "score_text": "+0.30"},
         "eval_after": {"score_cp": 25, "score_pawns": 0.25, "score_text": "+0.25"},
-        "drop_cp": 5, "fen": after.fen(),
+        "engine_best": "d4", "drop_cp": 5, "fen": after.fen(),
     }
     assert record.played_out(chess.Move.from_uci("e2e4"))
 

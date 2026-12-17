@@ -410,6 +410,8 @@ _FAILED_KEY = "failed"
 _EVAL_BEFORE_KEY = "eval_before"
 _EVAL_AFTER_KEY = "eval_after"
 _DROP_KEY = "drop_cp"
+# play_out / recommend_move: the engine's best move in the position searched
+_ENGINE_BEST_KEY = "engine_best"
 # top_moves ranks on this, then pops it before returning.
 _SORT_KEY = "_sort_key"
 _CANDIDATES_KEY = "candidates"
@@ -1912,8 +1914,8 @@ _RECOMMEND_MOVE_CARD = (
     "The move goes through this tool, not in prose, and only a move you "
     "played out with `play_out` is taken (a book reply excepted). It is "
     "checked against the strongest move at the requested depth; when a "
-    "meaningfully stronger move exists the result says so without naming "
-    "it -- find it by playing out another idea. An illegal move comes back with "
+    "meaningfully stronger move exists the result names it in "
+    "`engine_best` -- play it out before recommending it. An illegal move comes back with "
     "`legal_moves` for that piece -- pick one of those, never guess "
     "another. Once the call is accepted, the explanation follows it: why "
     "that move is best and the plan it serves."
@@ -1927,7 +1929,8 @@ RECOMMEND_MOVE_TOOL_SPEC = ToolSpec(
         "Validates legality and checks it against the strongest move at "
         "the requested depth. Returns post-move FEN on acceptance, or "
         "error=recommendation_rejected with a `reason` when the move was "
-        "not played out or a meaningfully stronger move exists."
+        "not played out or a meaningfully stronger move exists (named in "
+        "`engine_best`)."
     ),
     input_schema=object_schema(
         {
@@ -1963,8 +1966,8 @@ _REFUTED_AGAIN_REASON = (
     "different move, after playing out a new idea."
 )
 _STRONGER_EXISTS_REASON = (
-    "A stronger move exists. Play out another idea to find it, then "
-    "recommend that move."
+    "A stronger move exists: {san}. Play it out, then recommend the move "
+    "you conclude is best."
 )
 # Fallback notes on an accept (the turn is out of rounds).
 _REPLACED_NOTE = (
@@ -2497,6 +2500,21 @@ def _best_move(best_info: dict) -> chess.Move | None:
     return pv[0] if pv else None
 
 
+def _engine_best_san(board: chess.Board, info: dict) -> str | None:
+    """the search's best move in `board`, in SAN; None when it has none"""
+    best = _best_move(info)
+    return board.san(best) if best is not None and best in board.legal_moves else None
+
+
+def _engine_best_fields(board: chess.Board, info: dict) -> dict:
+    """what the search found, handed to the model: its best move (when it
+    has one) and that move's score"""
+    out: dict = {"engine_best_score": _score_to_cp(info.get(_SCORE_KEY))}
+    if (best := _engine_best_san(board, info)) is not None:
+        out[_ENGINE_BEST_KEY] = best
+    return out
+
+
 def _is_dominated(
     move: chess.Move,
     best_info: dict,
@@ -2665,9 +2683,9 @@ def make_recommend_move_tool(
     the cache and rejected, naming its refutation. Then two
     engine searches (free + candidate-restricted) at the requested depth;
     if the engine's best scores better for the side to move by more than
-    RECOMMEND_MARGIN_CP, a rejection that never names it. On acceptance
+    RECOMMEND_MARGIN_CP, a rejection naming it. On acceptance
     returns `{ok, uci, san, post_move_fen, candidate_score,
-    engine_best_score, depth}`.
+    engine_best, engine_best_score, depth}`.
 
     A rejection grants `play_out_record` one more idea (grant_idea).
     Fallback (`fallback_provider()` true: the turn is out of rounds; or
@@ -2770,7 +2788,7 @@ def make_recommend_move_tool(
             score = _score_to_cp(info.get(_SCORE_KEY))
             fields: dict = {
                 _DEPTH_KEY: depth, "candidate_score": score,
-                "engine_best_score": _score_to_cp(engine_best.get(_SCORE_KEY)), FINAL_KEY: True,
+                **_engine_best_fields(board, engine_best), FINAL_KEY: True,
             }
             if parsed != model_pick:
                 fields[REPLACED_KEY] = True
@@ -2966,18 +2984,19 @@ def make_recommend_move_tool(
             # Accept as-is; we couldn't finish verification.
             return accepted(board, parsed, **{_CANCELLED_KEY: True})
         best_info, cand_info = searched
-        # The engine's best move stays out of the result (its score doesn't):
-        # naming it would hand the model the answer instead of a search.
         result_common: dict = {
             _DEPTH_KEY: depth,
             "candidate_score": _score_to_cp(cand_info.get(_SCORE_KEY)),
-            "engine_best_score": _score_to_cp(best_info.get(_SCORE_KEY)),
+            **_engine_best_fields(board, best_info),
         }
         if _is_dominated(parsed, best_info, cand_info, board.turn, RECOMMEND_MARGIN_CP):
             if not fallback:
                 if play_out_record is not None:
                     play_out_record.grant_idea()
-                return rejected(board, parsed, _STRONGER_EXISTS_REASON, **result_common)
+                reason = _STRONGER_EXISTS_REASON.format(
+                    san=result_common.get(_ENGINE_BEST_KEY, "one the search found"),
+                )
+                return rejected(board, parsed, reason, **result_common)
             result_common[_WEAKER_THAN_BEST_KEY] = True
             notes.append(_WEAKER_NOTE.format(san=san))
         if notes:
@@ -3013,6 +3032,7 @@ PLAY_OUT_TOOL_SPEC = ToolSpec(
         "d4') and your next move in it; the first call with a new idea "
         "starts from the live position. The opponent answers with its "
         "best reply. Returns the reply, the idea's line in SAN, its FEN, "
+        "engine_best: the engine's best move where you just moved, "
         "the eval before and after your move (white-POV), and drop_cp: how "
         "much your move cost you, from your side (negative: it gained). A "
         f"move that drops your eval by more than {MARGIN_SLOT}cp "
@@ -3127,7 +3147,8 @@ def make_play_out_tool(
     reply -- two searches per step (more for a step that would fail: see
     _yardstick), one per ply, the post-reply search
     running as the next step's eval before (and only if that step comes).
-    The engine's best for the model's own side is never returned. A cached
+    The eval-before search's pv[0] comes back as engine_best: the model
+    gets what the search found and still decides. A cached
     search of the move alone, a ply deeper, stands in for the search after
     it. A step whose drop (mover POV) exceeds the margin cap is not kept,
     unless it gives material up or is a forcing move of an idea that
@@ -3246,6 +3267,8 @@ def make_play_out_tool(
             _EVAL_BEFORE_KEY: _step_eval(before),
             _EVAL_AFTER_KEY: _step_eval(after_score),
         }
+        if (best := _engine_best_san(line.board, before_info)) is not None:
+            out[_ENGINE_BEST_KEY] = best
         if refuted is not None:
             out[_FAILED_KEY] = True
             out[REASON_KEY] = _BLUNDER_REASON.format(line=refutation_san(line.board, refuted))

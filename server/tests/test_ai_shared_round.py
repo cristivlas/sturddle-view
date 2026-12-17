@@ -59,7 +59,7 @@ async def _run(rounds, outputs=None) -> tuple[ScriptedProvider, list[str], list]
     queue = await bus.subscribe()
     coord = AIAnalysisCoordinator(bus, provider, registry=reg, board_provider=lambda: chess.Board())
     await coord.run(
-        game_id="g", mode="coach", user_message=_TURN_CONTEXT, max_tool_rounds=len(rounds),
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=len(rounds),
     )
     events = []
     while True:

@@ -22,8 +22,9 @@ from .prompts import (
     PLAYBOOK_LEAD,
     PromptMode,
     assemble_system_prompt,
-    build_initial_user_message,
+    build_position_data,
     split_narrator_steers,
+    turn_request,
 )
 from .scripted import ScriptedProvider
 from .tools import ToolRegistry, ToolSpec, UnknownToolError
@@ -57,8 +58,9 @@ __all__ = [
     "ToolSpec",
     "UnknownToolError",
     "assemble_system_prompt",
-    "build_initial_user_message",
+    "build_position_data",
     "split_narrator_steers",
+    "turn_request",
     "strip_markdown_stream",
     "Transcript",
     "NullTranscript",

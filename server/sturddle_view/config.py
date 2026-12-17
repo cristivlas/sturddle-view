@@ -21,11 +21,13 @@ log = logging.getLogger(__name__)
 REPO_ROOT = app_root()
 WEB_DIR = REPO_ROOT / "web"
 
-# Default Anthropic thinking budget (tokens). Overridable via
+# Default thinking budget (tokens), every provider but Ollama. Overridable via
 # SV_AI_THINKING_BUDGET_TOKENS. 4096 is a moderate value above the API
 # minimum (1024) -- enough headroom for tactical positions, small enough
 # not to dominate the output-token cap.
 _DEFAULT_AI_THINKING_BUDGET_TOKENS = 4096
+# Ollama's own default: local models' thinking stops paying off sooner.
+_DEFAULT_OLLAMA_THINKING_BUDGET_TOKENS = 2048
 
 # Agent-loop round caps (no-env defaults). ai_analysis imports these so the
 # Settings field default and the module-level guardrail share one literal.
@@ -208,6 +210,8 @@ THINKING_EFFORT_KEY = "effort"
 _GLOBAL_THINKING_ATTRS = {
     THINKING_BUDGET_TOKENS_KEY: "ai_thinking_budget_tokens",
 }
+# A provider's own default budget, ahead of the global one.
+_PROVIDER_THINKING_BUDGET_TOKENS = {PROVIDER_OLLAMA: _DEFAULT_OLLAMA_THINKING_BUDGET_TOKENS}
 # Union over providers; "" = the provider's default. A provider ignores a
 # level its model doesn't take.
 VALID_AI_THINKING_EFFORTS = {"", "low", "medium", "high", "xhigh", "max"}
@@ -445,7 +449,9 @@ class Settings(BaseSettings):
         saved = self.ai_thinking.get(self.ai_provider, {}).get(self.ai_model, {})
         return {
             THINKING_ENABLED_KEY: False,
-            THINKING_BUDGET_TOKENS_KEY: self.ai_thinking_budget_tokens,
+            THINKING_BUDGET_TOKENS_KEY: _PROVIDER_THINKING_BUDGET_TOKENS.get(
+                self.ai_provider, self.ai_thinking_budget_tokens,
+            ),
             THINKING_EFFORT_KEY: "",
             **saved,
         }

@@ -282,10 +282,10 @@ def test_endpoint_returns_models_for_ollama(tmp_path, monkeypatch):
         r = c.get("/settings/ai/models")
         assert r.status_code == 200, r.text
         assert sorted(r.json()["models"]) == ["gemma2:latest", "qwen3:8b"]
-        # the thinking capability decides whether the model gets the toggle
+        # the thinking capability decides whether the model gets thinking (on/off + budget)
         assert r.json()["thinking"] == {
             "gemma2:latest": {"mode": "none", "always_on": False, "efforts": []},
-            "qwen3:8b": {"mode": "toggle", "always_on": False, "efforts": []},
+            "qwen3:8b": {"mode": "extended", "always_on": False, "efforts": []},
         }
 
 

@@ -112,8 +112,8 @@ class ProviderChunk:
     any tool_use, like usage.
 
     Truncated: `kind="truncated"`, at most once per round, before any
-    tool_use: the round stopped at its output-token cap (Anthropic only, so
-    far).
+    tool_use: the round stopped at its output-token cap (Anthropic), or
+    its thinking ran past the budget (Ollama).
 
     `tool_input_error` carries why a tool_use's arguments could not be
     parsed (e.g. concatenated JSON objects). When set, the coordinator skips
@@ -150,6 +150,10 @@ class LLMProvider(ABC):
     # billing weights. Empty on providers without one (test doubles) --
     # the client then shows raw counts only.
     provider_name: str = ""
+    # extra system-prompt rules for this provider's models; "" for none
+    prompt_rules: str = ""
+    # (shared rule, this provider's version) pairs swapped into the prompt
+    prompt_swaps: tuple[tuple[str, str], ...] = ()
 
     def _require_api_key(self, api_key: str) -> None:
         if not api_key:

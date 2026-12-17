@@ -121,7 +121,7 @@ async def test_fallback_takes_the_played_out_move_without_a_hold(monkeypatch):
     queue = await bus.subscribe()
 
     await coord.run(
-        game_id="g", mode="coach", user_message=_TURN_CONTEXT, max_tool_rounds=rounds,
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=rounds,
     )
     events = await _drain(queue)
 
@@ -162,7 +162,7 @@ async def test_submit_after_the_granted_idea_takes_the_played_out_move(monkeypat
     queue = await bus.subscribe()
 
     await coord.run(
-        game_id="g", mode="coach", user_message=_TURN_CONTEXT, max_tool_rounds=MAX_IDEAS + 8,
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=MAX_IDEAS + 8,
     )
     events = await _drain(queue)
 
@@ -190,7 +190,7 @@ async def test_no_fallback_nudge_when_nothing_was_played_out(monkeypatch):
     queue = await bus.subscribe()
 
     await coord.run(
-        game_id="g", mode="coach", user_message=_TURN_CONTEXT, max_tool_rounds=rounds,
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=rounds,
     )
     events = await _drain(queue)
 
@@ -207,7 +207,7 @@ async def test_play_out_record_is_cleared_at_turn_start(monkeypatch):
     coord, bus = _coordinator(monkeypatch, provider, record, played=[])
     queue = await bus.subscribe()
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT, max_tool_rounds=2)
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=2)
     await _drain(queue)
 
     assert not record.any_tried()
@@ -232,7 +232,7 @@ async def test_fallback_fires_on_a_later_round_once_something_is_played_out(monk
     queue = await bus.subscribe()
 
     await coord.run(
-        game_id="g", mode="coach", user_message=_TURN_CONTEXT, max_tool_rounds=rounds,
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=rounds,
     )
     events = await _drain(queue)
 

@@ -877,6 +877,7 @@ def _setup_ai(app: FastAPI) -> None:
                 base_url=(s.ai_base_url or _DEFAULT_OLLAMA_BASE_URL),
                 model=s.ai_model,
                 thinking_enabled=thinking[THINKING_ENABLED_KEY],
+                thinking_budget_tokens=thinking[THINKING_BUDGET_TOKENS_KEY],
             )
         hosted = _HOSTED_PROVIDERS.get(provider_name)
         if hosted is not None:
