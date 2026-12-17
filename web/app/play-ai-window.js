@@ -760,6 +760,7 @@ function freezeAiElapsed(totalMs) {
 }
 
 export function resetAi(elapsedMs = 0) {
+  takeThinking();
   if (!inst.body) return;
   inst.body._rounds.textContent = "";
   inst.body._terminal.textContent = "";
@@ -790,36 +791,65 @@ export function setAiUsage(usage) {
 // Delta-less thinking event carrying only a server duration, for a round
 // whose thinking no prose/tool event surfaced (see _ThinkTimer.flush_ms).
 export function freezeAiThinking(roundIndex = 0, thinkingMs = null) {
+  flushThinking();
   if (!inst.body) return;
   const entry = inst.body._roundPanels.get(roundIndex);
   if (entry) freezeThinkingLabel(entry, thinkingMs);
 }
 
+// thinking streams per token and each append forces layout twice (sticky
+// read + scroll write), starving input handlers. queue deltas, apply once
+// per frame; other round mutators flush first to keep event order.
+let pendingThinking = [];
+let thinkingFrame = 0;
+
+function takeThinking() {
+  cancelAnimationFrame(thinkingFrame);
+  thinkingFrame = 0;
+  const batch = pendingThinking;
+  pendingThinking = [];
+  return batch;
+}
+
+function flushThinking() {
+  const batch = takeThinking();
+  if (!batch.length) return;
+  withStickyBottom(() => {
+    for (const { round, text } of batch) applyThinking(text, round);
+  });
+}
+
 export function appendAiThinking(text, roundIndex = 0) {
   if (!inst.body || !text) return;
-  withStickyBottom(() => {
-    const entry = ensureRoundPanel(inst.body, roundIndex);
-    // Drop leading whitespace until the first non-ws char arrives, so a
-    // model that opens with " \n" doesn't show an empty Thinking pane;
-    // trailing whitespace waits for more text, so the pane never ends blank.
-    const raw = entry.hasThinking ? (entry.thinkingWs ?? "") + text : text.replace(/^\s+/, "");
-    const out = raw.replace(/\s+$/, "");
-    entry.thinkingWs = raw.slice(out.length);
-    if (!out) return;
-    if (!entry.hasThinking) {
-      entry.thinkingStartedAt = Date.now();
-      entry.thinking.summary.classList.add(IS_ACTIVE_CLASS);
-    }
-    entry.hasThinking = true;
-    entry.thinking.details.hidden = false;
-    entry.thinking.body.append(document.createTextNode(out));
-  });
+  const last = pendingThinking.at(-1);
+  if (last?.round === roundIndex) last.text += text;
+  else pendingThinking.push({ round: roundIndex, text });
+  thinkingFrame ||= requestAnimationFrame(flushThinking);
+}
+
+function applyThinking(text, roundIndex) {
+  const entry = ensureRoundPanel(inst.body, roundIndex);
+  // Drop leading whitespace until the first non-ws char arrives, so a
+  // model that opens with " \n" doesn't show an empty Thinking pane;
+  // trailing whitespace waits for more text, so the pane never ends blank.
+  const raw = entry.hasThinking ? (entry.thinkingWs ?? "") + text : text.replace(/^\s+/, "");
+  const out = raw.replace(/\s+$/, "");
+  entry.thinkingWs = raw.slice(out.length);
+  if (!out) return;
+  if (!entry.hasThinking) {
+    entry.thinkingStartedAt = Date.now();
+    entry.thinking.summary.classList.add(IS_ACTIVE_CLASS);
+  }
+  entry.hasThinking = true;
+  entry.thinking.details.hidden = false;
+  entry.thinking.body.append(document.createTextNode(out));
 }
 
 export function appendAiToolCall({
   round = 0, name, input, toolUseId, parentToolUseId = null, thinkingMs = null,
   stoppable = false,
 }) {
+  flushThinking();
   if (!inst.body || !name) return;
   withStickyBottom(() => {
     const line = document.createElement("div");
@@ -1422,6 +1452,7 @@ export function setAiStatus(state) {
 }
 
 export function appendAiDelta(text, roundIndex = 0, thinkingMs = null) {
+  flushThinking();
   if (!inst.body || !text) return;
   withStickyBottom(() => {
     const entry = ensureRoundPanel(inst.body, roundIndex);
@@ -1482,6 +1513,7 @@ export function markAiDone({
   // land in the dedicated terminal slot below the last round panel.
   const naturalCompletion =
     !error && !roundCap && !noResponse && !noRecommendation && !cancelled;
+  flushThinking();
   freezeAiElapsed(elapsedMs);
   setAiStatus(naturalCompletion ? AI_STATE.DONE : AI_STATE.IDLE);
   if (!inst.body) return;
