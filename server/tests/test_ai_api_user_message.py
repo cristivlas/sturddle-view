@@ -363,10 +363,10 @@ def test_view_mode_played_move_in_book_is_the_reply(tmp_path):
     )
     inputs = build_inputs(h, settings=settings)
     assert inputs is not None
-    assert "Move played here: c5" in inputs.user_message
+    assert "Move played here: c5" in inputs.position_data
     assert (
         "Book reply here: 1...c5 (configured opening book); also standard: 1...e5"
-    ) in inputs.user_message
+    ) in inputs.position_data
     assert inputs.book_move_uci == "c7c5"
     assert inputs.book_alternatives == ("e7e5",)
 

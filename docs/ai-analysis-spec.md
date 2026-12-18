@@ -263,9 +263,9 @@ cannot recommend a repetition (docs/ai-playbook-spec.md §Gate).
 step of `play_out` ran with it, failed or not) is taken; among those the
 best-scoring survivor wins. When the engine's best beats the recommended
 move by more than the margin, `recommend_move` rejects it with "a stronger
-move exists" and never names it (nor do its result or `top_moves`'
-entries carry the engine's line): the model keeps hunting with its own
-ideas. A move within the margin is accepted even if the engine's pick was
+move exists" and names it in `engine_best` (`top_moves`' entries still
+carry no engine line): the model gets what the search found and still
+decides -- it plays the move out before it can recommend it. A move within the margin is accepted even if the engine's pick was
 never played out. The last accepted `recommend_move` is the turn's pick
 and drives the on-board arrow (via the end-of-turn `ai_recommendation`
 verifier search).
@@ -350,7 +350,11 @@ engine's own pick.
   reply; one line per idea label; a step dropping the mover's eval past
   `SV_AI_PLAY_OUT_MARGIN` fails and is not kept, except a sacrifice and
   the forcing moves after it (searched deeper, kept with a note; never a
-  step into mate). Steps of different ideas
+  step into mate). Each step returns `engine_best`, the engine's best
+  where the model just moved. A move that fails to parse in an idea with
+  moves comes back with the idea's `line` and a note that the label
+  continues it (an illegal one also with `legal_moves` for that piece).
+  Steps of different ideas
   may go out together; a second step of one idea in a round is refused
   (`one_step_per_idea`). Narrator-only. SHIPPED.
 - `test_aim(reply)` - the verifier's attack on the delegated aim: reply
@@ -376,7 +380,7 @@ engine's own pick.
 - `compare_moves(fen, [moves])` - same `searchmoves` blocker as
   `top_moves`; pending until engine supports it.
 - `get_position(ply)` / `get_pgn_range(from_ply, to_ply)` - low
-  priority; full PGN is already in the initial user message.
+  priority; full PGN is already in the turn's position data.
 
 #### Tool-registry-as-source-of-truth
 
@@ -468,10 +472,11 @@ enough.
 
 ### Initial context vs. tool-driven discovery
 
-- Full PGN + per-ply eval array injected into the initial user message
+- Full PGN + per-ply eval array injected into the turn's position data,
+  in the system prompt; the user message is only the mode's request
   (chess games are small: ~80 plies SAN < 2k tokens typically)
 - The side to move is stated explicitly (never re-derived from FEN). In
-  coach mode the message also names who plays which color ("Sides: the
+  coach mode the position data also names who plays which color ("Sides: the
   player plays black; the engine plays white.") and tags the mover
   ("Side to move: black (the player)"), so a weak model doesn't take the
   engine's side or mistake the side to move for the player's.
@@ -632,7 +637,8 @@ minutes). Failed probes are not cached.
 ### Live session model (paths 1, 2)
 
 **Indefinitely postponed.** Each Analyze click is a fresh one-shot
-turn (cold system prompt + initial user message, no carry-over). The
+turn (cold system prompt with the position data + the mode's request,
+no carry-over). The
 rolling-session design below is recorded for posterity; client/server
 code MUST NOT assume any of it.
 
@@ -686,7 +692,7 @@ Opening names in the prose become links that play the opening's line on
 the board.
 
 - **Scope.** Only the openings the turn put in front of the narrator:
-  the opening the game is in (named in the user message) and every row a
+  the opening the game is in (named in the position data) and every row a
   `related_openings` call returned this turn. The coordinator keeps those
   `Opening` records (moves included) for the turn and drops them at its
   end. A name the model recalls on its own gets no link. Narrator prose

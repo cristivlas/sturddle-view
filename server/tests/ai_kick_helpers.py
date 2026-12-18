@@ -27,6 +27,6 @@ def build_inputs(hve, settings=None, eco_book=None):
 
 
 def build_message(hve, settings=None, eco_book=None):
-    """User message only; None when the turn has no inputs."""
+    """Position data only; None when the turn has no inputs."""
     inputs = build_inputs(hve, settings, eco_book)
-    return inputs.user_message if inputs is not None else None
+    return inputs.position_data if inputs is not None else None

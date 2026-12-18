@@ -28,7 +28,7 @@ from ..llm import (
     COACH_MODE,
     COMMENTATOR_MODE,
     PromptMode,
-    build_initial_user_message,
+    build_position_data,
     render_playbook,
     structural_playbook,
 )
@@ -186,19 +186,19 @@ def live_playbook(state) -> str | None:
 
 @dataclass(slots=True, frozen=True)
 class TurnInputs:
-    """What one AI turn is kicked with: the opening user message, the
+    """What one AI turn is kicked with: the turn's position data, the
     book move (UCI) the loop accepts without a red-team hold, if any,
     its sibling theory moves for the board's secondary arrows, and the
     opening the game is in (prose naming it is linked to its line)."""
 
-    user_message: str
+    position_data: str
     book_move_uci: str | None
     book_alternatives: tuple[str, ...]
     opening: Opening | None
 
 
 async def _build_turn_inputs(hve, settings, eco_book) -> TurnInputs | None:
-    """Build the user message (and book move, if any) for one turn from a
+    """Build the position data (and book move, if any) for one turn from a
     single SAN walk."""
     if hve is None:
         return None
@@ -250,7 +250,7 @@ async def _build_turn_inputs(hve, settings, eco_book) -> TurnInputs | None:
         )
     else:
         log.info("opening reply: probe skipped (custom start FEN)")
-    message = build_initial_user_message(
+    position_data = build_position_data(
         fen=board.fen(),
         san_history=san_history,
         engine_name=_short_engine_name(hve.engine_display_name()),
@@ -266,9 +266,9 @@ async def _build_turn_inputs(hve, settings, eco_book) -> TurnInputs | None:
         plan_line=structural_playbook(_situation_for(hve, board, mode)),
     )
     if reply is None:
-        return TurnInputs(message, None, (), opening)
+        return TurnInputs(position_data, None, (), opening)
     return TurnInputs(
-        message, reply.uci, tuple(a.uci for a in reply.alternatives), opening,
+        position_data, reply.uci, tuple(a.uci for a in reply.alternatives), opening,
     )
 
 
@@ -364,7 +364,7 @@ async def start_ai_turn(request: Request) -> None:
         coord.run(
             game_id=game_id,
             provider=provider,
-            user_message=inputs.user_message if inputs else None,
+            position_data=inputs.position_data if inputs else None,
             book_move_uci=inputs.book_move_uci if inputs else None,
             book_alternatives=inputs.book_alternatives if inputs else (),
             opening=inputs.opening if inputs else None,

@@ -80,10 +80,36 @@ conversation. Nobody will answer.
 # tool cards).
 HARNESS_TAG = "[automated message, NOT from the user]"
 
+# Heads the turn's position data in the system prompt.
+POSITION_DATA_HEADER = "Position data:"
+# The user's request that opens a turn, per mode: all they ask; the facts
+# (position, notes, steers) are the system's, in the position data.
+_TURN_REQUESTS = {
+    COMMENTATOR_MODE: "Review this position.",
+    COACH_MODE: "Analyze this position for me.",
+}
+
+
+def turn_request(mode: str) -> str:
+    return _TURN_REQUESTS[mode]
+
+
+# Swappable per provider (LLMProvider.prompt_swaps): strong models think
+# first; local ones lean on the tools instead.
+TIMELINESS_RULE = (
+    "- Timeliness: accuracy is non-negotiable, but timeliness matters too: "
+    "before you start, think the position through yourself, so that every call "
+    "checks something worth checking. The engine has the final word."
+)
+TOOLS_FIRST_TIMELINESS_RULE = (
+    "- Timeliness: keep your thinking short; settle questions with tool calls, "
+    "which compute what reasoning only guesses. The engine has the final word."
+)
+
 _SHARED_RULES = f"""\
 - Notation: SAN. Prefix a move with its move number ("19.Ke2", "19...Qxa1") \
 whenever you name a specific past, current, or hypothetical move, so it is \
-clear which ply you mean. The user message gives the side to move -- \
+clear which ply you mean. The position data gives the side to move -- \
 trust it, don't re-derive from FEN.
 - Honesty: don't invent moves, lines, or pieces. Assert a geometric \
 relation -- shared file, rank, or diagonal, "opposing" a piece -- \
@@ -99,9 +125,7 @@ never reason from a misremembered board.
 - Legality: trust the position's legality claims; don't re-judge them in \
 your head. Unsure a move of your own is legal? Settle it with \
 `validate_move`.
-- Timeliness: accuracy is non-negotiable, but timeliness matters too: \
-before you start, think the position through yourself, so that every call \
-checks something worth checking. The engine has the final word.
+{TIMELINESS_RULE}
 - Depth:a single search is evidence, not proof -- it can flip near-equal \
 moves or miss deep tactics. Search at the default first, then trust the \
 result. When the top moves stay close or the line runs sharp, search \
@@ -133,11 +157,11 @@ SYSTEM_PROMPT_RULES = _RULES_HEADER + _NARRATOR_RULES + _SHARED_RULES
 VERIFIER_PROMPT_RULES = _RULES_HEADER + _VERIFIER_OUTPUT_RULE + _SHARED_RULES
 
 
-# Appended to the commentator's message when the PGN shows the move played
-# is a blunder.
+# Appended to the commentator's position data when the PGN shows the move
+# played is a blunder.
 PLAYED_BLUNDER_NOTE = "The move played is a blunder: {line} refutes it."
-# Appended to the commentator's message when the PGN records evals past the
-# position: facts only, the model judges them.
+# Appended to the commentator's position data when the PGN records evals
+# past the position: facts only, the model judges them.
 PLAYED_EVALS_NOTE = (
     "Recorded evals along the game (white-POV): {before} before the move "
     "played, then after {side}'s next moves: {later}."
@@ -157,7 +181,7 @@ _REPORT_LINE_RULE = (
 # Opens each addendum's engine workflow: a book turn (see
 # BOOK_REPLY_GUIDANCE) recommends the given reply instead of calculating.
 _BOOK_REPLY_EXEMPTION = (
-    "Unless the user message gives a book reply, calculate before you choose. "
+    "Unless the position data gives a book reply, calculate before you choose. "
 )
 # Red-team pushes, live games drop them (render_red_team): the workflow's
 # step and delegate's "before committing" clause. slots stay raw in the
@@ -187,7 +211,7 @@ _IDEAS_WORKFLOW = (
     f"Before any prose, pick up to {MAX_IDEAS_SLOT} concrete ideas, each a first move "
     "plus its aim -- a move the idea works toward within its next few moves "
     "(e.g. 5.Bb5, aim d4); a forced reply needs only one. Take this "
-    "structure's themes from the message's `Plan:` line, or call `plan` "
+    "structure's themes from the position data's `Plan:` line, or call `plan` "
     "first when it has none; at least one idea must carry that plan out. "
     "Draw the rest from analogous openings and structures, adapted to this "
     "board, never quoted. "
@@ -195,8 +219,8 @@ _IDEAS_WORKFLOW = (
     "opponent's best reply -- steps of different ideas can go in one round "
     "-- and repair or drop an idea where it breaks. "
     f"{RED_TEAM_STEP_SLOT} first move with a single `recommend_move`: the best-scoring move "
-    "that survived its play-out wins. If the result says a stronger move "
-    "exists, play out another idea to find it. Then explain the move: give "
+    "that survived its play-out wins. If the result names a stronger move "
+    "(`engine_best`), play it out. Then explain the move: give "
     'its SAN, call it "the recommended move", never "submitted", and say '
     "why it is best, the plan it serves, what the opponent can try; name a "
     "rejected idea and why it fails when that teaches something, with at "
@@ -230,8 +254,8 @@ COMMENTATOR_ADDENDUM = (
     "tactics, turning points -- and contrast plays with stronger "
     "alternatives. Keep prose at or before the position under review -- "
     "don't name moves or pieces from later in the game, save a refutation "
-    "the user message names. Any `Pre-game note` "
-    "or `Annotations` in the user message are the original author's notes -- "
+    "the position data names. Any `Pre-game note` "
+    "or `Annotations` in the position data are the original author's notes -- "
     "weigh them critically, verify with tools, form your own conclusions. Do "
     "not parrot or restate them. They may quote hypothetical lines and "
     "pieces that never appeared in the actual game -- never treat a move or "
@@ -295,11 +319,20 @@ def _render_tools_block(tools: Iterable[ToolSpec]) -> str:
 
 
 def assemble_system_prompt(
-    mode: PromptMode, tools: Iterable[ToolSpec] | None = None,
+    mode: PromptMode,
+    tools: Iterable[ToolSpec] | None = None,
+    prompt_rules: str = "",
+    position_data: str = "",
+    prompt_swaps: Iterable[tuple[str, str]] = (),
 ) -> str:
     """Return the full system prompt for `mode`. When `tools` is given,
     a Tools: block is inserted between the preface and the rules,
-    rendered from the registry (no manual list-keeping)."""
+    rendered from the registry (no manual list-keeping). `position_data`
+    (build_position_data) follows the addendum: the system's facts sit in
+    the system prompt, so the user message holds only the user's request
+    (turn_request). `prompt_rules` (the provider's own) close the prompt,
+    last read so best heeded; `prompt_swaps` (old, new) replace shared rules
+    with the provider's own versions."""
     try:
         addendum = _ADDENDA[mode]
     except KeyError:
@@ -307,10 +340,17 @@ def assemble_system_prompt(
     parts = [SYSTEM_PROMPT_PREFACE]
     if tools:
         parts.append(_render_tools_block(tools))
-    parts.append(_RULES[mode].rstrip("\n"))
+    rules = _RULES[mode]
+    for old, new in prompt_swaps:
+        rules = rules.replace(old, new)
+    parts.append(rules.rstrip("\n"))
     parts.append(addendum.rstrip("\n"))
     if _force_inline_enabled():
         parts.append(_FORCE_INLINE_DIRECTIVE)
+    if position_data:
+        parts.append(POSITION_DATA_HEADER + "\n" + position_data.rstrip("\n"))
+    if prompt_rules:
+        parts.append(prompt_rules)
     return _SEPARATOR.join(parts) + "\n"
 
 
@@ -416,7 +456,7 @@ def _position_under_review(fen: str) -> str:
     return f"move {_fullmove_from_fen(fen)} ({side.capitalize()} to move)"
 
 
-# Appended to the user message when the position under review is still in
+# Appended to the position data when the position under review is still in
 # the opening (caller's gate). A directive, not an invitation: a soft "you
 # may" was reliably ignored once the turn's rounds went to the move-picking
 # tools. It mandates one `related_openings` call (real dataset lines, not
@@ -451,7 +491,7 @@ BOOK_REPLY_GUIDANCE = (
 _OPENING_STEERS = (OPENING_PHASE_GUIDANCE, BOOK_REPLY_GUIDANCE)
 
 # The playbook plan (llm/playbook.py: the narrator's `plan` tool, or the
-# opening message on a structural match) opens with this lead.
+# position data on a structural match) opens with this lead.
 PLAYBOOK_LEAD = "Plan: "
 
 
@@ -461,17 +501,17 @@ def _without_plan_line(content: str) -> str:
     )
 
 
-def split_narrator_steers(user_content: str) -> tuple[str, bool]:
-    """(content without any narrator-only steer or plan line, whether an
-    opening steer was present)."""
-    content = _without_plan_line(user_content)
+def split_narrator_steers(position_data: str) -> tuple[str, bool]:
+    """(position data without any narrator-only steer or plan line, whether
+    an opening steer was present)."""
+    content = _without_plan_line(position_data)
     for steer in _OPENING_STEERS:
         if steer in content:
             return content.replace(steer, "").rstrip() + "\n", True
     return content, False
 
 
-def build_initial_user_message(
+def build_position_data(
     *,
     fen: str,
     san_history: list[str],
@@ -487,7 +527,9 @@ def build_initial_user_message(
     player_side: str | None = None,
     plan_line: str | None = None,
 ) -> str:
-    """Build the user message that opens an agent turn. Carries the FEN,
+    """Build the turn's position data (system prompt, see
+    assemble_system_prompt): what the analysis system knows, never the
+    user's words. Carries the FEN,
     the explicit side-to-move (so the model does not re-derive it), the
     played SAN history, and optional context (engine name, opening,
     final result, the move actually played from this position).
@@ -516,7 +558,7 @@ def build_initial_user_message(
     book). Off by default.
 
     `book_reply` is the theory reply the server found for the position
-    (opening_reply probe). It rides the message as its own line and
+    (opening_reply probe). It rides the position data as its own line and
     carries the favor-the-book steer in place of the opening-phase one.
 
     `plan_line` is the playbook line when a structure-specific tag matched

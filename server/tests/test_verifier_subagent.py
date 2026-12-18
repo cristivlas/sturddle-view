@@ -257,17 +257,18 @@ async def test_verifier_inherits_turn_position_context():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # The verifier round is the one whose first user message carries the
-    # delegated question; assert it ALSO carries the turn's FEN context.
+    # delegated question; its system prompt carries the turn's FEN context.
     verifier_call = next(
         c for c in provider.calls
         if "Is e4 sound?" in c["messages"][0]["content"]
     )
     user0 = verifier_call["messages"][0]["content"]
-    assert _START_FEN in user0, "verifier lost the position context"
+    assert _START_FEN in verifier_call["system"], "verifier lost the position context"
+    assert _START_FEN not in user0
     assert "Is e4 sound?" in user0
     # The canonical SAN and the aim are prefixed so the verifier knows what
     # is under attack even when the narrator's question doesn't name it.
@@ -290,7 +291,7 @@ async def test_verifier_first_round_forces_tool_call_narrator_never():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # Calls in order: narrator r0, verifier r0, verifier r1, narrator r1.
@@ -341,7 +342,7 @@ async def test_verifier_usage_rolls_into_narrator_turn_totals():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     usage_events = [e for e in events if e.kind == EVT_AI_USAGE]
@@ -380,7 +381,7 @@ async def test_verifier_round_cap_surfaces_on_done_payload():
     coord = _coordinator(bus, provider)
 
     await coord.run(
-        game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n",
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n",
         verifier_max_rounds=1,
     )
     events = await _drain_until_done(queue)
@@ -406,7 +407,7 @@ async def test_verifier_thinking_forced_off_narrator_inherits():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # Correlate the thinking flag with WHICH prompt ran, not just counts:
@@ -438,7 +439,7 @@ async def test_verifier_verdict_is_final_round_prose_only():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # The narrator's final round sees the delegate tool_result; its content
@@ -469,7 +470,7 @@ async def test_verifier_tool_events_carry_parent_id_and_prose_suppressed():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     # Verifier tool-call events forward, stamped with the delegate's id.
@@ -530,7 +531,7 @@ async def test_post_recommend_nudge_fires_when_no_conclusion():
         bus, provider, registry=reg, board_provider=(lambda: None),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # Round 0 accepts the move; round 1 exits with no conclusion -> the
@@ -571,7 +572,7 @@ async def test_no_post_recommend_nudge_when_conclusion_same_round():
         bus, provider, registry=reg, board_provider=(lambda: None),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # A round always follows the accepting call (the call ends round 0).
@@ -617,7 +618,7 @@ async def test_rejected_recommend_is_renudged_until_accepted():
         bus, provider, registry=reg, board_provider=(lambda: None),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     # r0 rejected and re-nudged; r1 accepted, so the turn ends cleanly.
@@ -655,7 +656,7 @@ async def test_stalled_recommend_stops_nudging_and_flags_no_recommendation():
         bus, provider, registry=reg, board_provider=(lambda: None),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     # r0 attempt (rejected) -> r1 clean exit draws nudge #1 -> r2 clean exit
@@ -746,7 +747,7 @@ async def test_accept_without_red_team_is_held_once():
         recommend_verifier=_echo_verifier,
     )
 
-    await coord.run(game_id="g", mode="commentator", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="commentator", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert len(_red_team_holds(events)) == 1, (
@@ -795,7 +796,7 @@ async def test_overruled_refutation_counts_as_red_teamed(survived, holds):
         recommend_verifier=_echo_verifier,
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert len(_red_team_holds(events)) == holds
@@ -831,7 +832,7 @@ async def test_red_team_hold_rewrites_complete_event_output():
         recommend_verifier=_echo_verifier,
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     completes = {
@@ -869,7 +870,7 @@ async def test_immediate_resubmit_after_hold_uses_raw_cached_accept():
         recommend_verifier=_echo_verifier,
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert len(_red_team_holds(events)) == 1
@@ -897,7 +898,7 @@ async def test_accept_after_delegate_not_held():
         recommend_verifier=_echo_verifier,
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert not _red_team_holds(events), (
@@ -932,7 +933,7 @@ async def test_book_move_accepted_without_red_team():
     )
 
     await coord.run(
-        game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n",
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n",
         book_move_uci="e2e4", book_alternatives=("d2d4", "c2c4"),
     )
     events = await _drain_until_done(queue)
@@ -971,7 +972,7 @@ async def test_departing_move_still_held_on_book_turn():
     )
 
     await coord.run(
-        game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n",
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n",
         book_move_uci="e2e4", book_alternatives=("c2c4",),
     )
     events = await _drain_until_done(queue)
@@ -1007,7 +1008,7 @@ async def test_top_moves_does_not_satisfy_red_team():
         recommend_verifier=_echo_verifier,
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert len(_red_team_holds(events)) == 1, (
@@ -1034,7 +1035,7 @@ async def test_accept_without_delegate_registered_not_held():
         recommend_verifier=_echo_verifier,
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert not _red_team_holds(events)
@@ -1069,7 +1070,7 @@ async def test_accepted_recommend_drives_the_arrow():
         recommend_verifier=_echo_verifier,
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     recs = [e for e in events if e.kind == "ai_recommendation"]
@@ -1111,7 +1112,7 @@ async def test_rejected_recommend_resolves_in_one_resubmit():
         recommend_verifier=_echo_verifier,
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     recs = [e for e in events if e.kind == "ai_recommendation"]
@@ -1152,7 +1153,7 @@ async def test_repeated_recommend_failures_force_new_idea_nudge():
         bus, provider, registry=reg, board_provider=(lambda: chess.Board()),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # The nudge user message is in the history the r2 round was sent.
@@ -1202,7 +1203,7 @@ async def test_play_out_call_rearms_the_failure_nudge():
         bus, provider, registry=reg, board_provider=(lambda: chess.Board()),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # play_out reset the streak, so the lone failure on each side of it
@@ -1256,7 +1257,7 @@ async def test_errored_play_out_does_not_rearm_the_failure_nudge():
         bus, provider, registry=reg, board_provider=(lambda: chess.Board()),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # The errored play_out didn't reset the streak, so failures 1 + 2 reach
@@ -1290,7 +1291,7 @@ async def test_verifier_concluding_without_search_gets_one_nudge():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     # The verifier's first round drew a nudge: the next verifier round's
@@ -1322,7 +1323,7 @@ async def test_verifier_verdict_without_searching_the_move_is_dropped():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert _last_user_content(provider.calls[3]) == _harness_text(_VERIFIER_SEARCH_NUDGE)
@@ -1352,7 +1353,7 @@ async def test_verifier_ranking_alone_does_not_count():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert _last_user_content(provider.calls[3]) == _harness_text(_VERIFIER_SEARCH_NUDGE)
@@ -1370,7 +1371,7 @@ async def test_verifier_refutation_backed_by_test_aim_reaches_the_narrator():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert _delegate_output(events) == {
@@ -1390,7 +1391,7 @@ async def test_verifier_refutation_without_a_refuting_test_aim_is_withheld():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert _delegate_output(events) == {
@@ -1420,7 +1421,7 @@ async def test_verifier_test_aim_reads_the_delegated_move_and_aim():
         test_aim,
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     assert seen == [("e2e4", "d4")]
@@ -1526,7 +1527,7 @@ async def test_verifier_non_verdict_nudged_once_then_complies():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert _delegate_output(events)["verdict"] == "Refuted: d5 wins a pawn."
@@ -1560,7 +1561,7 @@ async def test_verifier_repeated_non_verdict_is_dropped():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert _delegate_output(events)["error"] == "verdict_withheld"
@@ -1580,7 +1581,7 @@ async def test_delegate_blank_question_returns_error_without_subrun():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     # No verifier sub-run happened (only the two narrator rounds).
@@ -1612,7 +1613,7 @@ async def test_two_delegates_each_get_their_own_parent_id():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     parents = {
@@ -1646,7 +1647,7 @@ async def test_silent_round_after_prose_ends_turn_without_renudging():
         bus, provider, registry=reg, board_provider=(lambda: None),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     # r0 prose -> nudge #1 -> r1 silent: the empty round ends the turn (no
@@ -1684,7 +1685,7 @@ async def test_round_after_completeness_nudge_forces_tool_call():
         bus, provider, registry=reg, board_provider=(lambda: None),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     await _drain_until_done(queue)
 
     flags = [(c["thinking"], c["force_tool_call"]) for c in provider.calls]
@@ -1729,7 +1730,7 @@ async def test_silent_round_after_rejected_attempt_draws_one_forced_renudge():
         bus, provider, registry=reg, board_provider=(lambda: None),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert len(provider.calls) == 5
@@ -1757,7 +1758,7 @@ async def test_whitespace_only_turn_flags_no_response_not_no_recommendation():
         bus, provider, registry=reg, board_provider=(lambda: None),
     )
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert len(provider.calls) == 1
@@ -1846,7 +1847,7 @@ async def test_verifier_unsound_reply_does_not_count_as_tested():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert _last_user_content(provider.calls[3]) == _harness_text(_VERIFIER_SEARCH_NUDGE)
@@ -1893,7 +1894,7 @@ async def test_verifier_untested_reply_does_not_count_as_tested():
     queue = await bus.subscribe()
     coord = _coordinator(bus, provider)
 
-    await coord.run(game_id="g", mode="coach", user_message=_TURN_CONTEXT + "\n")
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT + "\n")
     events = await _drain_until_done(queue)
 
     assert _last_user_content(provider.calls[3]) == _harness_text(_VERIFIER_SEARCH_NUDGE)

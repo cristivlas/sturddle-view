@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from contextlib import aclosing
 from http import HTTPStatus
 from typing import Any, AsyncIterator
@@ -36,10 +37,11 @@ from .base import (
     JSON_HEADERS,
     LLMProvider,
     Message,
+    PROVIDER_OUTPUT_KEY,
     ProviderChunk,
     ProviderUsage,
+    THINKING_EXTENDED,
     THINKING_NONE,
-    THINKING_TOGGLE,
     TOOL_RESULT_BLOCK,
     ToolWireSpec,
     thinking_entry,
@@ -55,6 +57,7 @@ from .openai_compat import (
     stream_openai_compat,
     tools_anthropic_to_openai,
 )
+from .prompts import HARNESS_TAG, TIMELINESS_RULE, TOOLS_FIRST_TIMELINESS_RULE
 from .transcript import Transcript
 
 
@@ -80,8 +83,24 @@ _CONTEXT_FULL_ERROR = (
 )
 # /api/chat's final-line field naming why generation stopped.
 _DONE_REASON_KEY = "done_reason"
+# a thinking delta that ends a sentence or line: past the budget, the
+# stream is cut there, not mid-word
+_THINK_BOUNDARY_RE = re.compile(r"[.!?\n]\s*$")
+# Narrator rounds sent with thinking off after a round is cut at the
+# thinking budget (the forced tool-call round counts). Experimental, env
+# only; 0 turns it off.
+_THINK_OFF_ROUNDS_AFTER_CUT = env_int("SV_OLLAMA_THINK_OFF_ROUNDS", 2, min_value=0)
+# Narrator rounds sent with thinking on; later ones go without. Transcripts
+# showed local models' thinking stop paying off after round 3 (repeat
+# calls, long rounds with none). Experimental, env only; 0: no limit.
+_THINK_ROUNDS = env_int("SV_OLLAMA_THINK_ROUNDS", 3, min_value=0)
 # Native /api/chat request field enabling thinking.
 _THINK_KEY = "think"
+# Native /api/chat message field carrying the model's reasoning, streamed
+# out and sent back on its assistant turn.
+_THINKING_KEY = "thinking"
+# The same on the OpenAI-compat endpoint's messages.
+_COMPAT_THINKING_KEY = "reasoning"
 # Request-body fields shared by the compat and native endpoints.
 _MODEL_KEY = "model"
 _MESSAGES_KEY = "messages"
@@ -105,17 +124,30 @@ _THINK_PROBE_MAX_TOKENS = env_int(
 _think_leak_cache: dict[tuple[str, str], bool] = {}
 _think_probe_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
+# A Jinja chat template is rendered by llama-server, which drops a
+# message's `thinking`; one that reads `<think>` tags out of the content
+# gets the reasoning back inline, the shape it builds itself.
+_JINJA_MARK = "{%"
+_THINK_OPEN_TAG = "<think>"
+_TEMPLATE_KEY = "template"
+# (base_url, model) -> passed-back thinking rides inline. Process-lifetime.
+_inline_thinking_cache: dict[tuple[str, str], bool] = {}
+
 # ----- Native (/api/chat) translation helpers ------------------------
 # The OpenAI-compat translation lives in openai_compat.py (shared). The
 # helpers below are Ollama-native: tool messages carry no tool_call_id
 # and tool_calls use dict arguments + no id.
 
 
-def messages_anthropic_to_ollama_native(messages: list[Message]) -> list[dict]:
+def messages_anthropic_to_ollama_native(
+    messages: list[Message], *, inline_thinking: bool = False,
+) -> list[dict]:
     """Like messages_anthropic_to_openai but for Ollama's native /api/chat:
     tool messages carry no tool_call_id (Ollama matches by order in the
     conversation, not by id); assistant tool_calls use dict arguments and
-    drop the id field."""
+    drop the id field. A round's thinking goes back as `thinking`, or
+    inside `<think>` tags ahead of the content when `inline_thinking`
+    (see _inlines_thinking)."""
     out: list[dict] = []
     for m in messages:
         role = m.get("role")
@@ -140,6 +172,7 @@ def messages_anthropic_to_ollama_native(messages: list[Message]) -> list[dict]:
             }
             if tool_calls:
                 new_msg["tool_calls"] = tool_calls
+            _put_thinking(new_msg, m, _THINKING_KEY, inline_thinking)
             out.append(new_msg)
             continue
         if role == "user" and isinstance(content, list):
@@ -158,6 +191,43 @@ def messages_anthropic_to_ollama_native(messages: list[Message]) -> list[dict]:
             continue
         out.append({"role": role, "content": content})
     return out
+
+
+def _put_thinking(wire_msg: dict, msg: Message, field: str, inline: bool) -> None:
+    """`msg`'s stored thinking onto its wire message: under `field`, or in
+    `<think>` tags ahead of the content when `inline` (_inlines_thinking)."""
+    thinking = _stored_thinking(msg.get(PROVIDER_OUTPUT_KEY))
+    if not thinking:
+        return
+    if inline:
+        wire_msg["content"] = (
+            f"{_THINK_OPEN_TAG}\n{thinking}\n{_THINK_CLOSE_TAG}\n{wire_msg.get('content') or ''}"
+        )
+    else:
+        wire_msg[field] = thinking
+
+
+def _compat_messages(messages: list[Message], inline_thinking: bool) -> list[dict]:
+    """messages_anthropic_to_openai plus each assistant turn's thinking
+    (Ollama's compat endpoint reads `reasoning`): a thinking-off round
+    keeps the reasoning of the rounds before it."""
+    out = messages_anthropic_to_openai(messages)
+    # assistant turns translate one to one, in order
+    wire = (w for w in out if w.get("role") == "assistant")
+    for m in messages:
+        if m.get("role") == "assistant":
+            _put_thinking(next(wire), m, _COMPAT_THINKING_KEY, inline_thinking)
+    return out
+
+
+def _stored_thinking(raw: Any) -> str | None:
+    """the round's reasoning a native provider_output holds; None for another provider's."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    thinking = data.get(_THINKING_KEY) if isinstance(data, dict) else None
+    return thinking if isinstance(thinking, str) else None
 
 
 def _usage_from_native(evt: dict) -> ProviderUsage | None:
@@ -210,6 +280,14 @@ class _ThinkCloseWatch:
 
 class OllamaProvider(LLMProvider):
     provider_name = PROVIDER_OLLAMA
+    # local models' long thinking doesn't pay off: lean on the tools
+    prompt_swaps = ((TIMELINESS_RULE, TOOLS_FIRST_TIMELINESS_RULE),)
+    # local models take the loop's nudges for the user talking
+    prompt_rules = (
+        f"- A message starting with {HARNESS_TAG} is NOT from the user: it is "
+        "the analysis system steering you. Follow it silently; never reply "
+        "to it or treat it as the user's request."
+    )
 
     def __init__(
         self,
@@ -217,10 +295,20 @@ class OllamaProvider(LLMProvider):
         model: str,
         *,
         thinking_enabled: bool = False,
+        thinking_budget_tokens: int = 0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._thinking_enabled = thinking_enabled
+        # Ollama has no thinking budget: past it, _with_thinking_budget cuts
+        # the round as truncated (the loop then nudges for a tool call). 0: no cap.
+        self._thinking_budget_tokens = thinking_budget_tokens
+        # narrator rounds still to send with thinking off after a cut
+        self._think_off_rounds = 0
+        # the last round was cut / this round follows a cut: never cut it
+        # too -- a second truncation in a row ends the turn
+        self._cut_last = False
+        self._cut_exempt = False
         # Listed models whose capabilities lack thinking (list_models).
         self._no_thinking: set[str] = set()
         # A reply leaked `</think>` with reasoning off: stop disabling it
@@ -228,23 +316,87 @@ class OllamaProvider(LLMProvider):
         # process -- the model then reasons with no cap.
         self._think_leaked = False
 
+    def _cut_due(self, thinking_tokens: int, acted: bool, thinking: str) -> bool:
+        """Cut the round here: pure thinking (no answer or call yet) past the
+        budget, at a delta that ends a sentence or line -- unless the last
+        round was cut."""
+        return (
+            not acted
+            and not self._cut_exempt
+            and 0 < self._thinking_budget_tokens <= thinking_tokens
+            and bool(_THINK_BOUNDARY_RE.search(thinking))
+        )
+
+    def _note_cut(self, thinking_tokens: int) -> None:
+        log.info(
+            "%s: thinking ran %d tokens (budget %d); round cut, thinking off "
+            "for %d rounds", PROVIDER_OLLAMA, thinking_tokens,
+            self._thinking_budget_tokens, _THINK_OFF_ROUNDS_AFTER_CUT,
+        )
+        self._think_off_rounds = _THINK_OFF_ROUNDS_AFTER_CUT
+        self._cut_last = True
+
+    async def _with_thinking_budget(
+        self, inner: AsyncIterator[ProviderChunk], capped: bool,
+    ) -> AsyncIterator[ProviderChunk]:
+        """Either endpoint's round: its thinking goes out as provider_output
+        (sent back next round), ahead of the usage and calls. When `capped`
+        (narrator rounds), pure thinking past the budget is cut at a
+        sentence or line end -- closing the stream drops the connection --
+        and the round ends as truncated, its thinking counted as usage."""
+        parts: list[str] = []
+        thinking_tokens = 0
+        acted = False
+        sent = False
+
+        def passback() -> ProviderChunk:
+            nonlocal sent
+            sent = True
+            return ProviderChunk(
+                kind="provider_output",
+                provider_output=json.dumps({_THINKING_KEY: "".join(parts)}),
+            )
+
+        async with aclosing(inner) as stream:
+            async for chunk in stream:
+                if chunk.kind in ("usage", "tool_use") and parts and not sent:
+                    yield passback()
+                yield chunk
+                acted = acted or chunk.kind in ("text", "tool_use")
+                if chunk.kind != "thinking" or not chunk.text:
+                    continue
+                parts.append(chunk.text)
+                # one thinking chunk per token (a native line, a compat delta)
+                thinking_tokens += 1
+                if capped and self._cut_due(thinking_tokens, acted, chunk.text):
+                    self._note_cut(thinking_tokens)
+                    yield passback()
+                    yield ProviderChunk(
+                        kind="usage", usage=ProviderUsage(output_tokens=thinking_tokens),
+                    )
+                    yield ProviderChunk(kind="truncated")
+                    return
+        if parts and not sent:
+            yield passback()
+
     async def _flag_think_leak(
         self, inner: AsyncIterator[ProviderChunk],
     ) -> AsyncIterator[ProviderChunk]:
         """Pass-through that sets `_think_leaked` if a reasoning-off reply
         still carries `</think>` -- backstop for a probe that missed it."""
         watch = _ThinkCloseWatch()
-        async for chunk in inner:
-            if (
-                not self._think_leaked and chunk.kind == "text" and chunk.text
-                and watch.feed(chunk.text)
-            ):
-                self._think_leaked = True
-                log.warning(
-                    "%s: %s wrote %s with reasoning off; not disabling it this turn",
-                    PROVIDER_OLLAMA, self._model, _THINK_CLOSE_TAG,
-                )
-            yield chunk
+        async with aclosing(inner) as stream:
+            async for chunk in stream:
+                if (
+                    not self._think_leaked and chunk.kind == "text" and chunk.text
+                    and watch.feed(chunk.text)
+                ):
+                    self._think_leaked = True
+                    log.warning(
+                        "%s: %s wrote %s with reasoning off; not disabling it this turn",
+                        PROVIDER_OLLAMA, self._model, _THINK_CLOSE_TAG,
+                    )
+                yield chunk
 
     async def evict_model(self, model: str) -> None:
         """Force the daemon to unload `model` from VRAM.
@@ -319,15 +471,12 @@ class OllamaProvider(LLMProvider):
 
     def thinking_caps(self, models: list[str]) -> dict[str, dict]:
         return {
-            m: thinking_entry(THINKING_NONE if m in self._no_thinking else THINKING_TOGGLE)
+            m: thinking_entry(THINKING_NONE if m in self._no_thinking else THINKING_EXTENDED)
             for m in models
         }
 
-    async def _show_capabilities(
-        self, client: httpx.AsyncClient, model_id: str,
-    ) -> set[str] | None:
-        """Lower-cased /api/show capabilities of `model_id`; None when the
-        call fails or the daemon omits the field (capabilities unknown)."""
+    async def _show(self, client: httpx.AsyncClient, model_id: str) -> dict | None:
+        """`model_id`'s /api/show body; None when the call fails."""
         show_url = f"{self._base_url}/api/show"
         try:
             resp = await client.post(show_url, json={"name": model_id})
@@ -338,9 +487,18 @@ class OllamaProvider(LLMProvider):
             log.debug("%s /api/show %s -> %s", PROVIDER_OLLAMA, model_id, resp.status_code)
             return None
         try:
-            body = resp.json()
+            return resp.json()
         except Exception as exc:
             log.debug("%s /api/show %s: bad json: %s", PROVIDER_OLLAMA, model_id, exc)
+            return None
+
+    async def _show_capabilities(
+        self, client: httpx.AsyncClient, model_id: str,
+    ) -> set[str] | None:
+        """Lower-cased /api/show capabilities of `model_id`; None when the
+        call fails or the daemon omits the field (capabilities unknown)."""
+        body = await self._show(client, model_id)
+        if body is None:
             return None
         caps = body.get("capabilities")
         if caps is None:
@@ -352,6 +510,33 @@ class OllamaProvider(LLMProvider):
             )
             return None
         return {str(c).lower() for c in caps}
+
+    # TODO: the template says more than where thinking goes -- e.g. whether
+    # the model takes a reasoning effort (granite reads reasoning_effort),
+    # whether thinking can be switched off (enable_thinking), how it wants
+    # tool calls. Could replace probes like _leaks_think_when_off.
+    async def _inlines_thinking(self) -> bool:
+        """True when passed-back thinking must ride inline in `<think>`
+        tags: the model's template is Jinja (llama-server renders it and
+        drops `thinking`) and reads the tags out of the content. Looked up
+        once per (base_url, model); a failed lookup is not cached and
+        reads False."""
+        key = (self._base_url, self._model)
+        cached = _inline_thinking_cache.get(key)
+        if cached is not None:
+            return cached
+        async with httpx.AsyncClient(timeout=CONTROL_TIMEOUT_S) as client:
+            body = await self._show(client, self._model)
+        if body is None:
+            return False
+        template = str(body.get(_TEMPLATE_KEY) or "")
+        inline = _JINJA_MARK in template and _THINK_CLOSE_TAG in template
+        _inline_thinking_cache[key] = inline
+        log.info(
+            "%s: %s passes thinking back %s", PROVIDER_OLLAMA, self._model,
+            "inline" if inline else "as `thinking`",
+        )
+        return inline
 
     async def _leaks_think_when_off(self) -> bool:
         """True when the model ignores reasoning "none" and reasons into
@@ -424,13 +609,27 @@ class OllamaProvider(LLMProvider):
         # => /v1/chat/completions (OpenAI-compat) with reasoning disabled,
         # unless the model leaks it (then its reasoning channel is dropped).
         # `thinking=False` forces the off path (verifier sub-runs), and so
-        # does a forced tool call -- /api/chat has no tool_choice. Best-effort
-        # either way: local models may ignore it.
+        # does a forced tool call -- /api/chat has no tool_choice -- a
+        # narrator round resting after a cut (_THINK_OFF_ROUNDS_AFTER_CUT),
+        # and one past the thinking rounds (_THINK_ROUNDS).
+        # Best-effort either way: local models may ignore it.
         forced = force_tool_call and bool(tools)
-        if thinking is not False and self._thinking_enabled and not forced:
+        # verifier sub-runs and the position judge pass thinking=False:
+        # only narrator rounds count, and only they are capped
+        narrator = thinking is not False
+        resting = False
+        if narrator:
+            self._cut_exempt, self._cut_last = self._cut_last, False
+            resting = self._think_off_rounds > 0
+            if resting:
+                self._think_off_rounds -= 1
+        late = 0 < _THINK_ROUNDS <= round_index
+        inline_thinking = await self._inlines_thinking()
+        if narrator and self._thinking_enabled and not forced and not resting and not late:
             inner = self._stream_native(
                 system, messages, tools,
                 transcript=transcript, round_index=round_index,
+                inline_thinking=inline_thinking,
             )
         else:
             reasoning_off = not self._think_leaked and not await self._leaks_think_when_off()
@@ -439,9 +638,13 @@ class OllamaProvider(LLMProvider):
                 transcript=transcript, round_index=round_index,
                 force_tool_call=forced,
                 reasoning_off=reasoning_off,
+                inline_thinking=inline_thinking,
             )
             if reasoning_off:
                 inner = self._flag_think_leak(inner)
+        # a model that ignores reasoning "none" (gpt-oss) reasons on the
+        # compat path too: both paths keep the budget
+        inner = self._with_thinking_budget(inner, capped=narrator)
         # Some local models stream tool calls as prose -- recover them
         # transparently. XML shape handled unconditionally; call-syntax
         # and positional bare-JSON shapes need the tool names + ordered
@@ -461,6 +664,7 @@ class OllamaProvider(LLMProvider):
         transcript: Transcript | None,
         round_index: int,
         reasoning_off: bool,
+        inline_thinking: bool,
         force_tool_call: bool = False,
     ) -> AsyncIterator[ProviderChunk]:
         # Assemble OpenAI-shaped request. System prompt is a separate
@@ -469,7 +673,7 @@ class OllamaProvider(LLMProvider):
         # to ProviderChunks is shared (openai_compat).
         body: dict[str, Any] = {
             _MODEL_KEY: self._model,
-            _MESSAGES_KEY: with_system_message(system, messages_anthropic_to_openai(messages)),
+            _MESSAGES_KEY: with_system_message(system, _compat_messages(messages, inline_thinking)),
             _STREAM_KEY: True,
             # Ask for the usage-bearing final chunk (OpenAI semantics).
             # Ollama versions predating stream_options ignore unknown
@@ -504,6 +708,7 @@ class OllamaProvider(LLMProvider):
         *,
         transcript: Transcript | None,
         round_index: int,
+        inline_thinking: bool,
     ) -> AsyncIterator[ProviderChunk]:
         # Ollama /api/chat: takes a system message via leading {role:
         # "system"} entry like OpenAI, but tool messages drop tool_call_id
@@ -511,7 +716,9 @@ class OllamaProvider(LLMProvider):
         # snapshot per line), not SSE.
         body: dict[str, Any] = {
             _MODEL_KEY: self._model,
-            _MESSAGES_KEY: with_system_message(system, messages_anthropic_to_ollama_native(messages)),
+            _MESSAGES_KEY: with_system_message(system, messages_anthropic_to_ollama_native(
+                messages, inline_thinking=inline_thinking,
+            )),
             _STREAM_KEY: True,
             _THINK_KEY: True,
         }
@@ -567,7 +774,7 @@ class OllamaProvider(LLMProvider):
                     if evt.get(_DONE_REASON_KEY) == FINISH_LENGTH:
                         context_full = True
                     msg = evt.get("message") or {}
-                    thinking = msg.get("thinking")
+                    thinking = msg.get(_THINKING_KEY)
                     if thinking:
                         scrubbed = strip_harmony_text(thinking, think_carry)
                         if scrubbed:

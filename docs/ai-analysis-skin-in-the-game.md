@@ -145,7 +145,8 @@ against the engine and is scored on the result.
    reply (deterministic; model-chosen replies are the verifier's job,
    7). Result: the reply, the new FEN, eval before/after and the
    step's drop. Never the engine's best for the model's own side: no
-   bestmove, no PV past the reply. Model sees each reply before
+   bestmove, no PV past the reply. (Since changed: the result names
+   it in `engine_best`, see 3a.) Model sees each reply before
    choosing its next move (no pre-scripted sequences: they break once
    the engine diverges). Server keeps one line per idea; the first call
    with a new idea starts from the live position; model ends an idea
@@ -187,6 +188,10 @@ against the engine and is scored on the result.
    playing out the engine's pick, the over-trust the registry split
    removed.) The model-facing result drops `engine_best_move` /
    `engine_best_san`; the progress steps still carry them to the UI.
+   (Since changed: local models found a stronger move in the UI but
+   never in the result, and kept hunting. The rejection and play_out
+   now name the engine's best in `engine_best`; the model still has to
+   play it out before recommending it.)
    Same for top_moves: its model-facing entries drop `pv` (score
    only), else the model copies the engine's continuation into
    play_out and plays nothing of its own. engine_info still carries
@@ -207,8 +212,7 @@ against the engine and is scored on the result.
    is replaced by the played-out first move with the best eval after
    its first step. Like a player out of clock: the best move found
    gets played. Nothing played out, or the nudge ignored: the turn
-   ends with no recommendation (today's round-cap behavior). The
-   engine's best stays unnamed throughout.
+   ends with no recommendation (today's round-cap behavior).
 4. Explanation, not a log. Prose budget: 4 to 6 sentences explaining
    the pick -- why it is best, the plan it serves, what the opponent
    can try -- naming a rejected idea and why it fails when that

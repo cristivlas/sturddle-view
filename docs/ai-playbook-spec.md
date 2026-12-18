@@ -44,7 +44,7 @@ candidates that carry the plan out; the engine only vetoes blunders.
   (standing, margin and combo text, repetition note) comes only from the
   narrator's `plan` tool: no verdict is handed over before the model looks
   at the board.
-- Structural themes may ride the initial user message: when a specific tag
+- Structural themes may ride the turn's position data: when a specific tag
   matches (formation, imbalance, bishops, pawn, castling; not open /
   closed), `structural_playbook` adds a `Plan:` line of those fragments
   alone. Left to the optional tool, models skipped it (Gemini, Gemma) and
@@ -451,8 +451,8 @@ formations, once more patterns need it.
 
 - Classifier: table-driven FEN -> tags tests (pure function); `repeats`
   from a move stack.
-- Prompt assembly: fragment presence per tag; the user message never
-  carries the plan line; `live_playbook` speaks in the turn's persona.
+- Prompt assembly: fragment presence per tag; the verifier's position
+  data never carries the plan line; `live_playbook` speaks in the turn's persona.
 - Gate: one margin whatever the standing, the repetition veto ahead.
 - No byte-stable prompt tests (project rule); assert on tag -> fragment
   identity, not exact text.
