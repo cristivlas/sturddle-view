@@ -798,6 +798,7 @@ function applyBoardUpdate(ctx, evt) {
     ctx.resolveReady();
   }
   setFen(ctx, evt.payload.fen);
+  ctx.currentLastMove = evt.payload.last_move;
   if (!ctx.editing) clearArrows(ctx);
   if (ctx.showMoves && ctx.moveListEl) {
     // View mode highlights the cursor's ply (cursor-1 = last played move;
@@ -1274,7 +1275,7 @@ function buildViewApi(ctx) {
       ctx.holdPending = null;
       ctx.holdBaseFen = null;
       if (snap) {
-        ctx.board.setPosition(ctx.currentFen, null, false);
+        ctx.board.setPosition(ctx.currentFen, ctx.currentLastMove, false);
       } else if (pending && pending.fen !== baseFen) {
         // A real position change landed while held (the move's own
         // update raced the release); apply it. Stale same-FEN echoes
@@ -1318,6 +1319,7 @@ function buildViewApi(ctx) {
       setOpening(ctx, null);
       setTablebase(ctx, null);
       setFen(ctx, INITIAL_FEN);
+      ctx.currentLastMove = null;
     },
     enterEditMode(onPositionChange, seed) {
       ctx.board.enterEditMode(onPositionChange, seed);
@@ -1408,6 +1410,7 @@ export function mountGameView(container, opts = {}) {
     ready, resolveReady,
 
     currentFen: INITIAL_FEN,
+    currentLastMove: null,
     humanWhite: true,
     gameId: null,
     engineName: "Engine",

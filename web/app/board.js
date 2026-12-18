@@ -190,24 +190,31 @@ async function _installLocalSprite(board, piecesFile) {
   board.view.redrawPieces();
 }
 
-// AI-pick arrow edge colors, one filter each (styles.css refers to them as
+// AI-pick arrow edges, one filter each (styles.css refers to them as
 // url(#sb-arrow-edge-<key>)). ring outside the shape only, so a translucent
-// line keeps its color.
-const ARROW_EDGE_COLORS = { bw: "#0b2433", staunty: "#00302b", wine: "#4a0a20" };
+// line keeps its color. lineOpacity must match the board's .arrow-secondary
+// line opacity in styles.css.
+const ARROW_EDGES = {
+  bw:      { color: "#0b2433", lineOpacity: 0.55 },
+  staunty: { color: "#00302b", lineOpacity: 0.85 },
+  wine:    { color: "#4a0a20", lineOpacity: 0.85 },
+};
 const ARROW_EDGES_ID = "sb-arrow-edges";
 
 function ensureArrowEdgeFilters() {
   if (document.getElementById(ARROW_EDGES_ID)) return;
-  const svg = Svg.createSvg();
-  for (const [k, v] of Object.entries({ id: ARROW_EDGES_ID, width: 0, height: 0, "aria-hidden": "true" })) {
-    svg.setAttribute(k, v);
-  }
-  svg.style.position = "absolute";
-  for (const [key, color] of Object.entries(ARROW_EDGE_COLORS)) {
-    const f = Svg.addElement(svg, "filter", { id: `sb-arrow-edge-${key}`, x: "-50%", y: "-50%", width: "200%", height: "200%" });
-    // opaque-ize alpha (antialiased edges stay soft), grow it by blur + boost
+  const svg = Svg.addElement(document.body, "svg", {
+    id: ARROW_EDGES_ID, width: 0, height: 0, "aria-hidden": "true", style: "position:absolute",
+  });
+  for (const [key, { color, lineOpacity }] of Object.entries(ARROW_EDGES)) {
+    // whole board as the region: a rank/file arrow's bbox has zero width or height
+    const f = Svg.addElement(svg, "filter", {
+      id: `sb-arrow-edge-${key}`, filterUnits: "userSpaceOnUse", x: 0, y: 0, width: "100%", height: "100%",
+    });
+    // opaque-ize alpha (antialiased edges stay soft; a hair over 1/opacity so
+    // 8-bit rounding still clamps the inside), grow it by blur + boost
     const shape = Svg.addElement(f, "feComponentTransfer", { in: "SourceAlpha", result: "shape" });
-    Svg.addElement(shape, "feFuncA", { type: "linear", slope: "2.3" });
+    Svg.addElement(shape, "feFuncA", { type: "linear", slope: 1.05 / lineOpacity });
     Svg.addElement(f, "feGaussianBlur", { in: "shape", stdDeviation: "1.8" });
     const grown = Svg.addElement(f, "feComponentTransfer", { result: "grown" });
     Svg.addElement(grown, "feFuncA", { type: "linear", slope: "3" });
@@ -218,7 +225,6 @@ function ensureArrowEdgeFilters() {
     Svg.addElement(merge, "feMergeNode", { in: "edge" });
     Svg.addElement(merge, "feMergeNode", { in: "SourceGraphic" });
   }
-  document.body.appendChild(svg);
 }
 
 export function mountBoard({ element, onMove, styleId }) {
