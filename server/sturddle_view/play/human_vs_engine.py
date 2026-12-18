@@ -95,7 +95,7 @@ from .engine_analysis import (
     resolve_eval_pov_white_or_stm,
     spawn_analysis_engine,
 )
-from .engine_info_pump import pump_engine_info
+from .engine_info_pump import publish_engine_info, pump_engine_info
 from .engine_supervisor import EngineSupervisor
 from .game_store import DEFAULT_PLAYER_NAME, GameState, GameStore
 from .import_position import explain_invalid, parse_fen
@@ -121,6 +121,8 @@ _INFO_PV = "pv"
 _INFO_SCORE = "score"
 _INFO_DEPTH = "depth"
 _INFO_MULTIPV = "multipv"
+# On a replayed row: Search Lines only, not the board (no live search to draw).
+_INFO_TABLE_ONLY = "table_only"
 # MultiPV rank of the best line; infos without a rank are single-PV.
 _BEST_RANK = 1
 _INFO_BOUNDS = ("lowerbound", "upperbound")
@@ -467,12 +469,12 @@ class HumanVsEngine:
         self._analysis_task: asyncio.Task | None = None
         # engine-only run time; read only while ANALYZING (AI turns time themselves)
         self._analysis_clock = RunClock()
-        # Most recent engine_info payload per MultiPV rank published during
-        # analysis. Kept so /game/sync can re-emit them after a client
-        # remount (e.g. user navigated away and back); without this the
-        # board arrows stay gone until the engine ships its next info lines,
-        # which can take seconds at higher depths.
-        self._last_analysis_info: dict[int, dict] = {}
+        # Search Lines rows as the client's table holds them: one merged
+        # engine_info per (depth, rank), any publisher, cleared by the same
+        # rules. /game/sync re-emits them for a reload or remount.
+        self._search_info: dict[tuple[int, int], dict] = {}
+        self._search_game: str | None = None
+        bus.observe(self._observe_search)
         # Set inside the game-end / Leaving lock by _stash_recents_payload();
         # drained after the lock by _flush_recents_save(). Carries (text,
         # summary, game_id, fork_link) so the async write happens outside the
@@ -1038,7 +1040,7 @@ class HumanVsEngine:
             if self._viewing:
                 await self._publish_board()
                 await self._publish_clock()
-                await self._republish_last_analysis_info()
+                await self.republish_search_info()
                 return
             if self._clock.turn_started_at is None and self._clock_running:
                 self._clock.start_turn()
@@ -1047,7 +1049,7 @@ class HumanVsEngine:
                     kick_engine = True
             await self._publish_board()
             await self._publish_clock()
-            await self._republish_last_analysis_info()
+            await self.republish_search_info()
         if kick_engine:
             await self._engine_to_move()
 
@@ -1076,21 +1078,36 @@ class HumanVsEngine:
                 play_game_id=self._game_id if in_progress else None,
             )
 
-    async def _republish_last_analysis_info(self) -> None:
-        """Re-emit the most recent analysis info payload per rank, best
-        first, so a freshly mounted client can restore the board arrows
-        without waiting for the engine's next info lines. No-op when not
-        analyzing or when no info has been captured yet."""
-        if not self._analysis_mode:
+    def _observe_search(self, event: Event) -> None:
+        """Mirror the client's table: cleared on a game change (play.js) or
+        a depth-1 best line after deeper rows (pv-table.js update())."""
+        if event.kind in (EVT_BOARD_UPDATE, EVT_ENGINE_INFO) and event.game_id != self._search_game:
+            self._search_info.clear()
+            self._search_game = event.game_id
+        p = event.payload
+        depth, rank = p.get(_INFO_DEPTH), p.get(_INFO_MULTIPV, _BEST_RANK)
+        if event.kind != EVT_ENGINE_INFO or depth is None:
             return
-        # Snapshot: stop_analysis clears the cache outside the lock.
-        for _rank, payload in sorted(self._last_analysis_info.items()):
-            await self._bus.publish(
-                Event(
-                    kind=EVT_ENGINE_INFO,
-                    game_id=self._game_id,
-                    payload=payload,
-                )
+        if depth == 1 and rank == _BEST_RANK and any(d > 1 for d, _ in self._search_info):
+            self._search_info.clear()
+        # Moved last, so a replay ends on each rank's latest info.
+        self._search_info[(depth, rank)] = {**self._search_info.pop((depth, rank), {}), **p}
+
+    async def republish_search_info(self, full: bool = False) -> None:
+        """Re-emit Search Lines rows: all for a fresh table (`full`), else
+        each rank's latest while a search runs, redrawing the arrows the
+        board_update cleared. (1, best) goes first: it restarts the table
+        (and this cache) as it did live. At most half a subscriber queue,
+        newest first, so the board update before can't overflow out."""
+        live = self._analysis is not None
+        if not (full or live):
+            return
+        rows = sorted(self._search_info.items(), key=lambda kv: kv[0] != (1, _BEST_RANK))
+        if not full:
+            rows = {key[1]: (key, p) for key, p in rows if p.get("pv_uci")}.values()
+        for _, payload in list(rows)[-(self._bus.queue_size // 2):]:
+            await publish_engine_info(
+                {**payload, _INFO_TABLE_ONLY: not live}, bus=self._bus, game_id=self._game_id,
             )
 
     def snapshot_events(self) -> list[Event]:
@@ -2118,7 +2135,6 @@ class HumanVsEngine:
                 pass
         self._analysis_task = None
         self._analysis = None
-        self._last_analysis_info.clear()
 
     async def _cancel_tick(self) -> None:
         if self._tick_task and not self._tick_task.done():
@@ -2199,25 +2215,20 @@ class HumanVsEngine:
         analysis,
         game_id: str,
         board: chess.Board,
-        cache_payload: bool = False,
         capture_score: dict | None = None,
     ) -> tuple[chess.engine.InfoDict, bool]:
-        """Drain analysis info events, serialize + publish, optionally cache.
+        """Drain analysis info events, serialize + publish.
 
         Thin wrapper that pins HVE-specific behavior (eval POV honoring
-        `play_eval_pov`, last-payload cache for /game/sync replay) over
-        the shared `pump_engine_info` loop. Returns the pump's
-        (last_info, cancelled).
+        `play_eval_pov`) over the shared `pump_engine_info` loop. Returns
+        the pump's (last_info, cancelled).
         """
-        def _cache(payload: dict) -> None:
-            self._last_analysis_info[payload.get(_INFO_MULTIPV, _BEST_RANK)] = payload
         return await pump_engine_info(
             analysis,
             bus=self._bus,
             game_id=game_id,
             board=board,
             pov=self._eval_pov(board.turn),
-            on_payload=_cache if cache_payload else None,
             capture_score=capture_score,
         )  # cancel handled via asyncio task cancellation, not cancel_token
 
@@ -2593,7 +2604,7 @@ class HumanVsEngine:
         try:
             with await engine.analysis(board, multipv=multipv_cap(engine, want) or None) as analysis:
                 self._analysis = analysis
-                await self._pump_engine_info(analysis, game_id, board, cache_payload=True)
+                await self._pump_engine_info(analysis, game_id, board)
                 best = await analysis.wait()
                 if best.move:
                     await self._bus.publish(Event(

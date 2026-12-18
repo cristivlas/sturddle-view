@@ -1019,7 +1019,7 @@ function applyEvent(ctx, evt) {
       }
       break;
     case KIND.ENGINE_INFO:
-      if (ctx.showEngineInfo) applyEngineInfo(ctx, evt);
+      if (ctx.showEngineInfo && !evt.payload.table_only) applyEngineInfo(ctx, evt);
       break;
     case KIND.AI_RECOMMENDATION: {
       const squares = ctx.editing ? null : uciSquares(evt.payload.uci);
