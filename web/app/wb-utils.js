@@ -449,7 +449,7 @@ function rowToLine(row) {
 // scrollTop/scrollLeft are fractional under display scaling while
 // clientWidth/scrollWidth round, so a fully-scrolled container can read up
 // to ~2px short of its max; ceil the position and allow that slack.
-export const SCROLL_EDGE_FUZZ_PX = 2;
+const SCROLL_EDGE_FUZZ_PX = 2;
 
 // Marks `el`'s scroll position on `target` as per-axis classes so CSS can
 // point the scrollbar-thumb gradient at the edge that still has content;

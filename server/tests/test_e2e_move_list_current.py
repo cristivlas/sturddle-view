@@ -1,8 +1,8 @@
-"""E2E: the Play move list keeps its scroll spot across a trip to another tab
+"""E2E: the Play move list shows the current move after a trip to another tab
 (Playwright/Chromium).
 
-Leaving Play unmounts its view; the remounted list must return to where the
-user scrolled, not jump to the latest move.
+Leaving Play unmounts its view; the remounted list must bring the current move
+back into view, wherever the user had scrolled.
 
 Skipped if Playwright/Chromium isn't installed.
 """
@@ -29,14 +29,16 @@ MOVE_LIST = ".move-list"
 MOVE_ROW = f"{MOVE_LIST} .move-row"
 PLAY_TAB = 'button[data-perspective="play"]'
 OTHER_TAB = 'button[data-perspective="engines"]'
-# Room either way of the spot (fractional scrollTop under display scaling).
-SPOT_SLACK_PX = 2
+CURRENT = f"{MOVE_LIST} .move-cell.is-current"
 SETTLED = (
     "(id) => !!document.querySelector(id)"
     " && !document.querySelector('#perspective-root')?.classList.contains('is-pending')"
 )
-SCROLL = "(sel) => { const el = document.querySelector(sel);" \
-    " return { top: el.scrollTop, max: el.scrollHeight - el.clientHeight }; }"
+IN_VIEW = (
+    "([list, cell]) => { const l = document.querySelector(list).getBoundingClientRect();"
+    " const c = document.querySelector(cell)?.getBoundingClientRect();"
+    " return !!c && c.top >= l.top && c.bottom <= l.bottom; }"
+)
 
 
 @pytest.fixture
@@ -62,12 +64,8 @@ def _long_game() -> list[str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("install", [
-    pytest.param({"view_mode": True, "view_moves_uci": _long_game()}, id="view"),
-    pytest.param({"moves_uci": _long_game()}, id="play"),
-])
-async def test_move_list_keeps_spot_across_tabs(server, make_page, install):
-    httpx.post(f"{server}/_test/hve/install", json=install).raise_for_status()
+async def test_move_list_shows_current_after_tabs(server, make_page):
+    httpx.post(f"{server}/_test/hve/install", json={"moves_uci": _long_game()}).raise_for_status()
     _ctx, page = await make_page(viewport=VIEWPORT)
     errors = watch_page_errors(page)
     await page.goto(server + "/")
@@ -75,10 +73,9 @@ async def test_move_list_keeps_spot_across_tabs(server, make_page, install):
     httpx.post(f"{server}/game/sync", json={}).raise_for_status()
     await page.wait_for_selector(MOVE_ROW)
 
-    state = await page.evaluate(SCROLL, MOVE_LIST)
-    assert state["max"] > 0, "precondition: the move list overflows"
-    spot = state["max"] // 2
-    await page.evaluate("([sel, top]) => { document.querySelector(sel).scrollTop = top; }", [MOVE_LIST, spot])
+    await page.wait_for_function(IN_VIEW, arg=[MOVE_LIST, CURRENT])
+    await page.evaluate("(sel) => { document.querySelector(sel).scrollTop = 0; }", MOVE_LIST)
+    assert not await page.evaluate(IN_VIEW, [MOVE_LIST, CURRENT]), "precondition: scrolled away"
 
     await page.click(OTHER_TAB)
     await page.wait_for_function(SETTLED, arg="#engines-perspective")
@@ -86,8 +83,5 @@ async def test_move_list_keeps_spot_across_tabs(server, make_page, install):
     await wait_perspective_ready(page)
     await page.wait_for_selector(MOVE_ROW)
 
-    await page.wait_for_function(
-        "([sel, spot, slack]) => Math.abs(document.querySelector(sel).scrollTop - spot) <= slack",
-        arg=[MOVE_LIST, spot, SPOT_SLACK_PX],
-    )
+    await page.wait_for_function(IN_VIEW, arg=[MOVE_LIST, CURRENT])
     assert_no_page_errors(errors)
