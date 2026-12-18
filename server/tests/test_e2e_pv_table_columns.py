@@ -178,13 +178,14 @@ SAVED_FADE_PCT = 40
 MOUNT_FADED = f"""async () => {{
   localStorage.setItem('{FADE_KEY}', '{SAVED_FADE_PCT}');
   const {{ createPvTable }} = await import('/ui/app/pv-table.js');
-  const {{ createPanelFade }} = await import('/ui/app/panel-fade.js');
+  const {{ createPanelLook }} = await import('/ui/app/panel-look.js');
   const host = document.createElement('div');
   host.setAttribute('{HOST_ATTR}', '0');
   host.style.cssText = 'position:fixed;z-index:{HOST_Z};top:0;left:0;width:{HOST_PX}px;height:{HOST_PX // 2}px';
   document.body.appendChild(host);
-  window.__fade = createPanelFade(host, {{ storageKey: '{FADE_KEY}' }});
-  host.appendChild(createPvTable({{ layoutKey: '{LAYOUT_KEY}', fade: window.__fade }}).el);
+  const look = createPanelLook(host, {{ fadeKey: '{FADE_KEY}' }});
+  window.__fade = look.fade;
+  host.appendChild(createPvTable({{ layoutKey: '{LAYOUT_KEY}', look }}).el);
 }}"""
 # The fader's live pct and its stored one.
 FADE_STATE = f"() => [window.__fade.pct, JSON.parse(localStorage.getItem('{FADE_KEY}'))]"

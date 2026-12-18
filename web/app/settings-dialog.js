@@ -129,7 +129,21 @@ function makeDurationRow({ label, seconds, minSeconds, onChange }) {
   return row;
 }
 
-export async function openSettingsDialog({
+// one settings dialog at a time: it fetches before showing, so a quick
+// double click would stack a second one
+let settingsOpen = false;
+
+export async function openSettingsDialog(opts) {
+  if (settingsOpen) return;
+  settingsOpen = true;
+  try {
+    await showSettingsDialog(opts);
+  } finally {
+    settingsOpen = false;
+  }
+}
+
+async function showSettingsDialog({
   api, initialTab, focusClass, select, reloadPerspective,
 }) {
   let initial;

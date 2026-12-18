@@ -2,24 +2,14 @@
 // and its ancestors up to the view root (the window, dock slot or tab group
 // holding it) -- plus its tables' header cells and lines, so what lies behind
 // (the wallpaper) shows through. Each panel owns one fader; a table only adds
-// its share to its panel's. Plus the Transparency submenu that sets it, and a
-// right-click menu for panels without a menu of their own (which can carry the
-// panel's own actions too).
+// its share to its panel's. Plus the Transparency submenu that sets it.
 
 import { APP_EVT } from "./app-events.js";
 import { NO_WALLPAPER_QUERIES, noWallpaper } from "./breakpoints.js";
-import {
-  attachMenuNav, claimContextMenu, focusFirstItem, isContextMenuClaimed, isKeyboardContextMenu,
-  makeMenuHost, MENU_CHECKED_CLASS, MENU_SEPARATOR_HTML, positionMenuAt, sliderRowHtml, submenuHtml,
-  wireSliderRow,
-} from "./menu-nav.js";
+import { sliderSubmenuHtml, wireSliderRow } from "./menu-nav.js";
 import { loadJson, saveJson } from "./storage.js";
 import { themePanelFade } from "./theme-preset.js";
-import { escapeHtml, PCT_SUFFIX, WALLPAPER_CLASS } from "./wb-utils.js";
-
-// Panel-menu action labels shared across panels.
-export const COPY_LABEL = "Copy";
-export const RESET_LABEL = "Reset";
+import { PCT_SUFFIX, WALLPAPER_CLASS } from "./wb-utils.js";
 
 const FADE_LABEL = "Transparency";
 const FADE_MIN_PCT = 0;
@@ -31,9 +21,8 @@ export const FADE_STEP_PCT = 1;
 const FADE_ATTR = "data-fade";
 const FADE_BG_VAR = "--fade-bg";
 const FADE_LINES_ATTR = "data-fade-lines";
-const PANEL_MENU_CLASS = "tmb-dropdown panel-fade-menu";
-// A panel-menu action's index in its actions.
-const ACTION_ATTR = "data-action-i";
+// Tells the Transparency slider from a menu's other sliders.
+const FADE_SLIDER_KEY = "fade";
 const FADE_LINE_VAR = Object.freeze({
   top: "--fade-line-t", right: "--fade-line-r", bottom: "--fade-line-b", left: "--fade-line-l",
 });
@@ -52,17 +41,6 @@ const wallpaperShown = () => document.querySelector(`.${WALLPAPER_CLASS}`) !== n
 const FADE_SLIDER = Object.freeze({
   label: FADE_LABEL, max: FADE_MAX_PCT, step: FADE_STEP_PCT, disabled: () => !wallpaperShown(),
 });
-
-// A slider submenu: { label, min?, max, step, unit?, disabled? } at `value`;
-// key tells a menu's sliders apart.
-function sliderSubmenuHtml({ label, min, max, step, unit, disabled }, value, key = null) {
-  return submenuHtml(label, sliderRowHtml({ min, max, step, unit, value, key }), !!disabled?.());
-}
-
-// The Transparency submenu at `pct`; "" where fading is off (mobile).
-export function fadeMenuHtml(pct) {
-  return noWallpaper() ? "" : sliderSubmenuHtml(FADE_SLIDER, pct);
-}
 
 // Live faders by storage key, so a theme's preset repaints them.
 const liveFaders = new Map();
@@ -198,6 +176,20 @@ export function createPanelFade(panel, { storageKey }) {
       apply();
     },
     save() { saveJson(storageKey, pct); },
+    // Grayed out with no wallpaper to show through.
+    disabled: FADE_SLIDER.disabled,
+    // The Transparency submenu; "" where fading is off (mobile).
+    menuHtml() {
+      return noWallpaper() ? "" : sliderSubmenuHtml(FADE_SLIDER, pct, FADE_SLIDER_KEY);
+    },
+    // Wires the slider menuHtml() put in `menu`; onChange while dragging.
+    wire(menu, { onChange } = {}) {
+      wireSliderRow(menu, {
+        key: FADE_SLIDER_KEY,
+        onInput: (v) => { fader.set(v); onChange?.(); },
+        onChange: () => fader.save(),
+      });
+    },
     // To the active theme's fade, else the default.
     reset() {
       const theme = themePanelFade(storageKey);
@@ -227,91 +219,4 @@ export function createPanelFade(panel, { storageKey }) {
   if (!liveFaders.has(storageKey)) liveFaders.set(storageKey, new Set());
   liveFaders.get(storageKey).add(fader);
   return fader;
-}
-
-// A panel's right-click menu (a top-layer popover, so no host clips it):
-// actions [{ label, run, checked?, disabled? }] on top (checked/disabled are
-// read at each open), then, with a fade (its fader), its Transparency, then
-// sliders [{ label, min?, max, step, unit?, disabled?, get, set, save }] (set
-// while dragging, save on release; disabled read at each open), then
-// tailActions; separators between. Opens only while shown(ev) holds and some
-// item is enabled. A right-click a menu inside already took (a
-// table's Columns menu) is left to it. hosts take focus on a click so the
-// Menu key reaches the menu: the panel, or its parts when it is a shadow host
-// (makeMenuHost). Returns the teardown.
-export function attachPanelMenu(panel, {
-  fade = null, actions = [], sliders = [], tailActions = [], shown = () => true, hosts = [panel],
-} = {}) {
-  const allSliders = fade ? [{
-    ...FADE_SLIDER, get: () => fade.pct, set: (pct) => fade.set(pct), save: () => fade.save(),
-  }, ...sliders] : sliders;
-  const menu = document.createElement("ul");
-  menu.className = PANEL_MENU_CLASS;
-  menu.setAttribute("popover", "auto");
-  const close = () => { if (menu.matches(":popover-open")) menu.hidePopover(); };
-  attachMenuNav(menu, { close });
-  // Where focus returns when the menu closes with it inside (Esc).
-  let returnFocus = null;
-  menu.addEventListener("beforetoggle", (ev) => {
-    if (ev.newState === "closed" && menu.contains(document.activeElement)) returnFocus?.focus();
-  });
-  menu.addEventListener("click", (ev) => {
-    const btn = ev.target.closest(`button[${ACTION_ATTR}]`);
-    if (!btn) return;
-    close();
-    [...actions, ...tailActions][btn.getAttribute(ACTION_ATTR)].run();
-  });
-  document.body.append(menu);
-
-  const actionHtml = (a, i) => {
-    const cls = a.checked?.() ? ` ${MENU_CHECKED_CLASS}` : "";
-    const dis = a.disabled?.() ? " disabled" : "";
-    return `<li><button type="button" class="tmb-dd-item${cls}" ${ACTION_ATTR}="${i}"${dis}>`
-      + `${escapeHtml(a.label)}</button></li>`;
-  };
-
-  function syncActionStates() {
-    const all = [...actions, ...tailActions];
-    for (const btn of menu.querySelectorAll(`button[${ACTION_ATTR}]`)) {
-      const a = all[btn.getAttribute(ACTION_ATTR)];
-      btn.disabled = !!a.disabled?.();
-      btn.classList.toggle(MENU_CHECKED_CLASS, !!a.checked?.());
-    }
-  }
-
-  // Desktop only: on a phone a long-press would pop it.
-  function onContextMenu(ev) {
-    if (isContextMenuClaimed(ev) || noWallpaper() || !shown(ev)) return;
-    // All grayed out (a lone Transparency with no wallpaper): leave the
-    // right-click to the browser or an outer menu.
-    if (![...actions, ...allSliders, ...tailActions].some((item) => !item.disabled?.())) return;
-    const html = [
-      actions.map(actionHtml).join(""),
-      allSliders.map((s, i) => sliderSubmenuHtml(s, s.get(), i)).join(""),
-      tailActions.map((a, i) => actionHtml(a, actions.length + i)).join(""),
-    ].filter(Boolean).join(MENU_SEPARATOR_HTML);
-    ev.preventDefault();
-    // Taken: an outer menu (the wallpaper's, on a bare region) leaves it be.
-    claimContextMenu(ev);
-    menu.innerHTML = html;
-    // A drag can flip an action's state (a Reset at defaults): re-read it live.
-    const onInput = (s) => (v) => { s.set(v); syncActionStates(); };
-    allSliders.forEach((s, i) => wireSliderRow(menu, {
-      key: i, unit: s.unit, onInput: onInput(s), onChange: s.save,
-    }));
-    if (!menu.matches(":popover-open")) {
-      returnFocus = document.activeElement;
-      menu.showPopover();
-    }
-    positionMenuAt(menu, { top: ev.clientY, bottom: ev.clientY, left: ev.clientX });
-    if (isKeyboardContextMenu(ev)) focusFirstItem(menu);
-  }
-  panel.addEventListener("contextmenu", onContextMenu);
-  const unhosts = hosts.map(makeMenuHost);
-
-  return () => {
-    panel.removeEventListener("contextmenu", onContextMenu);
-    unhosts.forEach((undo) => undo());
-    menu.remove();
-  };
 }

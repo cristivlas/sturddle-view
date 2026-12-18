@@ -17,7 +17,7 @@ import {
 } from "./menu-nav.js";
 import { FADE_MAX_PCT, FADE_STEP_PCT } from "./panel-fade.js";
 import { ribbonAnchor } from "./ribbon-overflow.js";
-import { applyThemePreset, clearThemePreset, isThemeModified } from "./theme.js";
+import { applyThemePreset, clearPanelInks, clearThemePreset, isThemeModified } from "./theme.js";
 import { activeThemePreset, rememberThemePreset, syncThemePreset } from "./theme-preset.js";
 import { escapeHtml, PCT_SUFFIX, WALLPAPER_CLASS } from "./wb-utils.js";
 
@@ -277,7 +277,11 @@ export function mountWallpaper({ ribbonEls, regionEl, isBare, api, log }) {
     } else if (item.dataset.item === ITEM.CHOOSE) {
       input.click();
     } else {
-      api("DELETE", WALLPAPER_PATH).then(applyNoTheme, (e) => reportError(errCtx, REMOVE_FAIL_MSG, e));
+      // None also drops every panel's text color, theme or not.
+      api("DELETE", WALLPAPER_PATH).then((next) => {
+        clearPanelInks();
+        applyNoTheme(next);
+      }, (e) => reportError(errCtx, REMOVE_FAIL_MSG, e));
     }
   });
   attachMenuNav(menu, { close: closeMenu });

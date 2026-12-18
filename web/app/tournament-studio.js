@@ -31,7 +31,8 @@ import { EVENT_LOG_COPY_WHAT, eventLogText, renderEventLogList } from "./tournam
 import { appendWatchControls, refreshWatchControls } from "./tournament-watch-controls.js";
 import { renderInfoWall } from "./tournament-info.js";
 import { mountWallpaper } from "./wallpaper.js";
-import { attachPanelMenu, COPY_LABEL, createPanelFade } from "./panel-fade.js";
+import { createPanelLook } from "./panel-look.js";
+import { attachPanelMenu, COPY_LABEL } from "./panel-menu.js";
 import { mqMobile, mqMobileH } from "./breakpoints.js";
 import { attachRibbonOverflow } from "./ribbon-overflow.js";
 
@@ -340,7 +341,7 @@ function buildTourneyTable(ctx) {
         sortKey: STORAGE_KEY.STUDIO_TOURNEY_SORT,
         stackKey: STORAGE_KEY.STUDIO_TOURNEY_STACK,
       },
-      resize: true, reorder: true, hide: true, fit: true, fade: ctx.rightFade,
+      resize: true, reorder: true, hide: true, fit: true, look: ctx.rightLook,
       // Arrows move the selection; Shift extends the multi-selection from its
       // lead row.
       rowNav: {
@@ -714,7 +715,7 @@ function buildHistoryTable(ctx) {
     minPct: STUDIO_HISTORY_MIN_PCT,
     traits: {
       sort: { sortKey: STORAGE_KEY.STUDIO_HISTORY_SORT, stackKey: STORAGE_KEY.STUDIO_HISTORY_STACK },
-      resize: true, reorder: true, hide: true, fit: true, fade: ctx.rightFade, rowNav: {},
+      resize: true, reorder: true, hide: true, fit: true, look: ctx.rightLook, rowNav: {},
     },
     rowAttrs: (r) => ({
       class: HISTORY_ROW_CLASS,
@@ -1613,16 +1614,20 @@ export function mountTournamentStudio({ container, api, events, log }) {
     // Ribbon verbs (shared with Arena) + tournament settings for New/Edit.
     tournSettings: null, ribbonBtns: null, actions: null,
   };
-  // Each tab group owns one fade, shared by its tabs' menus (the fill is on
-  // the group).
-  ctx.leftFade = createPanelFade(ctx.leftTabsEl, { storageKey: STORAGE_KEY.STUDIO_LEFT_FADE });
-  ctx.rightFade = createPanelFade(ctx.rightTabsEl, { storageKey: STORAGE_KEY.STUDIO_RIGHT_FADE });
+  // Each tab group owns one look, shared by its tabs' menus (the fill and
+  // text color are on the group).
+  ctx.leftLook = createPanelLook(ctx.leftTabsEl, {
+    fadeKey: STORAGE_KEY.STUDIO_LEFT_FADE, inkKey: STORAGE_KEY.STUDIO_LEFT_INK,
+  });
+  ctx.rightLook = createPanelLook(ctx.rightTabsEl, {
+    fadeKey: STORAGE_KEY.STUDIO_RIGHT_FADE, inkKey: STORAGE_KEY.STUDIO_RIGHT_INK,
+  });
   // Standings pane reuses the shared resizable-column table; log pane is a
   // plain list the shared renderer fills.
-  ctx.standingsBodyEl = makeStandingsBody({ fade: ctx.rightFade });
+  ctx.standingsBodyEl = makeStandingsBody({ look: ctx.rightLook });
   ctx.standingsPaneEl?.appendChild(ctx.standingsBodyEl);
   // H2H body (build once, resizable columns wired); fill shares standings' cadence.
-  ctx.h2hBodyEl = makeH2HBody({ fade: ctx.rightFade });
+  ctx.h2hBodyEl = makeH2HBody({ look: ctx.rightLook });
   ctx.h2hPaneEl?.appendChild(ctx.h2hBodyEl);
   ctx.logListEl = document.createElement("ul");
   ctx.logListEl.className = "wb-eventlog-list";
@@ -1658,13 +1663,13 @@ export function mountTournamentStudio({ container, api, events, log }) {
     ribbonEls: [ctx.ribbonEl], regionEl: ctx.mainEl,
     isBare: (t) => ctx.boardsEl.contains(t), api: ctx.api, log: ctx.log,
   });
-  // Right-click Transparency for the tabs without a Columns menu.
+  // Right-click look controls for the tabs without a Columns menu.
   // The group is a shadow host, so its panes take the Menu key's focus.
   ctx.leftMenuOff = attachPanelMenu(ctx.leftTabsEl, {
-    fade: ctx.leftFade, hosts: [...ctx.leftTabsEl.querySelectorAll(STUDIO_PANE_SEL)],
+    look: ctx.leftLook, hosts: [...ctx.leftTabsEl.querySelectorAll(STUDIO_PANE_SEL)],
   });
   ctx.logMenuOff = attachPanelMenu(ctx.logPaneEl, {
-    fade: ctx.rightFade,
+    look: ctx.rightLook,
     actions: [{ label: COPY_LABEL, run: () => copyToClipboard(eventLogText(logEvents(ctx)), EVENT_LOG_COPY_WHAT) }],
   });
   ctx.ribbonOverflow = attachRibbonOverflow(ctx.ribbonEl);
@@ -1753,9 +1758,9 @@ function unmountStudio(ctx) {
   ctx.wallpaper?.unmount();
   ctx.leftMenuOff?.();
   ctx.logMenuOff?.();
-  ctx.leftFade?.destroy();
-  ctx.rightFade?.destroy();
-  ctx.leftMenuOff = ctx.logMenuOff = ctx.leftFade = ctx.rightFade = null;
+  ctx.leftLook?.destroy();
+  ctx.rightLook?.destroy();
+  ctx.leftMenuOff = ctx.logMenuOff = ctx.leftLook = ctx.rightLook = null;
   // stopLive unsubscribes, nulls liveTid (so a pending standings refresh
   // no-ops), and closes the boards.
   stopLive(ctx);

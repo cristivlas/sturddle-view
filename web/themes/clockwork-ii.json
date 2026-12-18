@@ -14,6 +14,10 @@
     "studioLeft": 10,
     "studioRight": 10
   },
+  "inks": {
+    "pvtable": "#ffd27a",
+    "ai": "#a8e6a3"
+  },
   "board": "sturddle-staunty",
   "boardFade": 0
 }

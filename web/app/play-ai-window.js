@@ -565,6 +565,7 @@ const inst = createDockableWindow({
   winStateKey: WIN_STATE_KEY,
   dockedKey: DOCKED_KEY,
   fadeKey: FADE_KEY,
+  inkKey: STORAGE_KEY.AI_INK,
   defaultW: () => DEFAULT_WIN_W,
   defaultH: DEFAULT_WIN_H,
   defaultY: () => DEFAULT_WIN_Y,

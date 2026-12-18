@@ -171,8 +171,8 @@ function bannerHtml(engines) {
 // Build the H2H body once: a banner slot, an empty-state line, and an
 // unsorted table (resize/reorder, Columns menu, arrow-key row cursor) the
 // fill step populates. Mirrors makeStandingsBody.
-// fade: its panel's fader, for Transparency in the Columns menu.
-export function makeH2HBody({ fade = null } = {}) {
+// look: its panel's, for Transparency and Text color in the Columns menu.
+export function makeH2HBody({ look = null } = {}) {
   const el = document.createElement("div");
   el.className = "wb-h2h";
   el.innerHTML = `
@@ -184,7 +184,7 @@ export function makeH2HBody({ fade = null } = {}) {
     columns: H2H_COLUMNS,
     layoutKey: STORAGE_KEY.STUDIO_H2H_LAYOUT,
     minPct: H2H_MIN_PCT,
-    traits: { resize: true, reorder: true, fade, rowNav: {} },
+    traits: { resize: true, reorder: true, look, rowNav: {} },
     // Group rows carry no data-id, so the row cursor skips them.
     rowAttrs: (r) => (r.group != null ? { class: GROUP_ROW_CLASS } : { "data-id": `${r.engine}:${r.side}` }),
     fullRow: (r) => (r.group != null ? { html: escapeHtml(r.group) } : null),

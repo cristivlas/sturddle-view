@@ -18,6 +18,14 @@ export const PANEL_FADE_KEY = Object.freeze({
   studioRight: STORAGE_KEY.STUDIO_RIGHT_FADE,
 });
 
+// A preset's panel names with a Text color (inks) and the ink each sets.
+export const PANEL_INK_KEY = Object.freeze({
+  ai: STORAGE_KEY.AI_INK,
+  pvtable: STORAGE_KEY.PVTABLE_INK,
+  studioLeft: STORAGE_KEY.STUDIO_LEFT_INK,
+  studioRight: STORAGE_KEY.STUDIO_RIGHT_INK,
+});
+
 // A preset's arrow names and the board property each sets; the board styles'
 // arrow colors fall back to their own when one is unset.
 const ARROW_PROP = Object.freeze({
@@ -71,10 +79,17 @@ export const themeFrost = (key) => {
   return isObject(frost) ? frost[key] : undefined;
 };
 
-// The theme's fade for a fader's storage key, or undefined.
-export function themePanelFade(storageKey) {
-  const panels = active?.preset.panels;
-  if (!isObject(panels)) return undefined;
-  const name = Object.keys(PANEL_FADE_KEY).find((n) => PANEL_FADE_KEY[n] === storageKey);
-  return name ? panels[name] : undefined;
+// The theme's value in its per-panel `field` (keyed by panel name, keyMap
+// naming each panel's storage key) for storageKey, or undefined.
+function themePanelValue(field, keyMap, storageKey) {
+  const byName = active?.preset[field];
+  if (!isObject(byName)) return undefined;
+  const name = Object.keys(keyMap).find((n) => keyMap[n] === storageKey);
+  return name ? byName[name] : undefined;
 }
+
+// The theme's text color for an ink's storage key, or undefined.
+export const themePanelInk = (storageKey) => themePanelValue("inks", PANEL_INK_KEY, storageKey);
+
+// The theme's fade for a fader's storage key, or undefined.
+export const themePanelFade = (storageKey) => themePanelValue("panels", PANEL_FADE_KEY, storageKey);
