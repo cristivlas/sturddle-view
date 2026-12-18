@@ -16,7 +16,9 @@ import { PLAYER_NAME_DEFAULT } from "./settings-dialog.js";
 import { APP_EVT } from "./app-events.js";
 import { KIND } from "./game-events.js";
 import { BEST_RANK, RESULT, SIDE, SIDE_LABEL, FEN_STM, fenSide, firstSanMove, stmSide, uciSquares } from "./chess-consts.js";
-import { endOnGripLeave, fmtClock, fmtCount, fmtMoveNo, fmtScore, markSelectable, rafCoalesce } from "./wb-utils.js";
+import {
+  endOnGripLeave, fmtClock, fmtCount, fmtMoveNo, fmtScore, markSelectable, rafCoalesce, SCROLL_EDGE_FUZZ_PX,
+} from "./wb-utils.js";
 import { STORAGE_KEY } from "./storage-keys.js";
 import { ELLIPSIS, MIDDOT_SEP } from "./text-utils.js";
 import { EVAL_GAUGE_HTML, setEvalGauge, setEvalGaugeFlipped } from "./eval-gauge.js";
@@ -91,12 +93,72 @@ const RAIL_GRIP_SEL_CLASS = "play-rail-grip";
 // Hides a section that has nothing to show (display: none in styles.css).
 const IS_EMPTY_CLASS = "is-empty";
 
+// Keeps a scroller's spot across a hide/show: Chromium drops the scroll offset
+// of a display: none element, and a scroll set while hidden does nothing. On
+// show it restores the last spot, or runs the scroll deferred while hidden. A
+// kept spot it can't reach yet (not laid out to size) waits for a resize.
+// Returns { run(scroll), top, destroy }: top is its spot (the last shown one
+// while hidden; null while a deferred scroll waits), set to keep one.
+function retainScroll(el) {
+  const visible = () => el.getClientRects().length > 0;
+  let shown = visible();
+  let saved = el.scrollTop;
+  let deferred = null;
+  let wanted = null;
+  const onScroll = () => { if (visible()) saved = el.scrollTop; };
+  el.addEventListener(EVENT_SCROLL, onScroll);
+  const scrollTo = (v) => {
+    el.scrollTop = v;
+    wanted = el.scrollTop < v - SCROLL_EDGE_FUZZ_PX ? v : null;
+  };
+  const ro = new ResizeObserver(() => {
+    const now = visible();
+    if (now && !shown) {
+      if (deferred) deferred();
+      else scrollTo(wanted ?? saved);
+      deferred = null;
+    } else if (now && wanted != null) {
+      scrollTo(wanted);
+    }
+    shown = now;
+  });
+  ro.observe(el);
+  return {
+    run(scroll) {
+      wanted = null;
+      if (visible()) scroll();
+      else deferred = scroll;
+    },
+    get top() {
+      if (wanted != null) return wanted;
+      if (visible()) return el.scrollTop;
+      return deferred ? null : saved;
+    },
+    set top(v) {
+      deferred = null;
+      if (visible()) scrollTo(v);
+      else saved = v;
+    },
+    destroy() {
+      ro.disconnect();
+      el.removeEventListener(EVENT_SCROLL, onScroll);
+    },
+  };
+}
+
+// What the move list last showed and its spot, kept across a remount (a trip
+// to another tab): a render showing the same keeps the spot.
+const lastMoveList = { key: null, top: 0 };
+const moveListKey = (sanList, currentIdx) => `${currentIdx}|${sanList.join(" ")}`;
+
 function renderMoveList(el, sanList, {
   currentIdx = null,   // highlighted ply, or null = last (play mode)
   onMoveClick = null,  // (plyIndex) => void; makes cells clickable (view goto)
   forkInfo = null,     // Map<plyIdx, {childCount, isOwnForkPly}> for fork glyphs
   onForkClick = null,  // (plyIdx) => void; glyph-only click re-shows a banner
   boardEl = null,      // mobile: scrolled into view instead of the cursor row
+  scroller = null,     // retainScroll(el): defers the auto-scroll while hidden
+  top = null,          // scrollTop to keep instead of the auto-scroll
 } = {}) {
   el.innerHTML = "";
   const lastIdx = sanList.length - 1;
@@ -173,12 +235,16 @@ function renderMoveList(el, sanList, {
   // Mobile has no inner scroller (the list flows in the page), so scrolling
   // the cursor into view would drag the board off-screen -- the board is what
   // the user is scrubbing, so keep that in view instead.
-  if (currentIdx == null) {
-    el.scrollTop = el.scrollHeight;
+  const run = (scroll) => (scroller ? scroller.run(scroll) : scroll());
+  if (top != null) {
+    if (scroller) scroller.top = top;
+    else el.scrollTop = top;
+  } else if (currentIdx == null) {
+    run(() => { el.scrollTop = el.scrollHeight; });
   } else if (isMobileLayout()) {
     boardEl?.scrollIntoView({ block: "nearest" });
   } else if (highlightedRow) {
-    highlightedRow.scrollIntoView({ block: "nearest" });
+    run(() => highlightedRow.scrollIntoView({ block: "nearest" }));
   }
 }
 
@@ -804,12 +870,22 @@ function applyBoardUpdate(ctx, evt) {
     const forkInfo = (evt.payload.view && !ctx.editing && ctx.forkInfoFn)
       ? ctx.forkInfoFn()
       : null;
-    renderMoveList(ctx.moveListEl, evt.payload.moves_san || [], {
+    const sanList = evt.payload.moves_san || [];
+    const key = moveListKey(sanList, currentIdx);
+    const moved = key !== lastMoveList.key;
+    lastMoveList.key = key;
+    // Nothing it shows moved: keep the spot (a re-render would reset it); a
+    // fresh list (remount) takes it from before.
+    const top = moved ? null : ctx.movesShown ? ctx.moveScroll?.top : lastMoveList.top;
+    ctx.movesShown = true;
+    renderMoveList(ctx.moveListEl, sanList, {
       currentIdx,
       onMoveClick: clickHandler,
       forkInfo,
       onForkClick: ctx.onForkClick,
       boardEl: ctx.boardEl,
+      scroller: ctx.moveScroll,
+      top,
     });
     syncMovesEmpty(ctx);
   }
@@ -1112,6 +1188,7 @@ function queryRefs(ctx, container, sideHost) {
   ctx.clockTopRow = container.querySelector(".clock-top");
   ctx.clockBottomRow = container.querySelector(".clock-bottom");
   ctx.moveListEl = sideHost.querySelector(".move-list");
+  ctx.moveScroll = ctx.moveListEl ? retainScroll(ctx.moveListEl) : null;
   ctx.engineDepth = sideHost.querySelector(".engine-depth");
   ctx.engineScore = sideHost.querySelector(".engine-score");
   ctx.engineNodes = sideHost.querySelector(".engine-nodes");
@@ -1330,6 +1407,8 @@ function buildViewApi(ctx) {
       ctx.board.destroy();
       ctx.off?.();
       try { ctx.ro.disconnect(); } catch {}
+      if (ctx.moveScroll) lastMoveList.top = ctx.moveScroll.top;
+      ctx.moveScroll?.destroy();
       window.removeEventListener(EVENT_RESIZE, ctx.onRecompute);
       window.removeEventListener(APP_EVT.LAYOUT_CHANGED, ctx.onRecompute);
       window.removeEventListener(EVENT_SCROLL, ctx.onScroll);
