@@ -75,9 +75,9 @@ def _install_get(monkeypatch, response: _FakeResponse) -> _FakeGetClient:
 _NATIVE_MODELS_URL = DEFAULT_BASE_URL[: -len("/openai")] + "/models"
 
 
-def _native_model(name: str, *, chat: bool = True) -> dict:
+def _native_model(name: str, *, chat: bool = True, description: str = "") -> dict:
     methods = ["generateContent", "streamGenerateContent"] if chat else ["predict"]
-    return {"name": name, "supportedGenerationMethods": methods}
+    return {"name": name, "supportedGenerationMethods": methods, "description": description}
 
 
 @pytest.mark.asyncio
@@ -116,6 +116,57 @@ async def test_list_models_filters_non_generate_content(monkeypatch):
     _install_get(monkeypatch, _FakeResponse(200, body))
     p = GeminiProvider(api_key="k", model="m")
     assert await p.list_models() == ["gemini-2.5-flash"]
+
+
+@pytest.mark.asyncio
+async def test_list_models_hides_non_chat_families(monkeypatch):
+    # a description word hides the model and its family; whole words and
+    # phrases only, and a chat family sharing a prefix word stays
+    body = {
+        "models": [
+            _native_model("models/lyria-4", description="Music Generation model"),
+            _native_model("models/lyria-3-pro-preview", description="Lyria 3 Pro Preview"),
+            _native_model("models/gemini-3.5-transcribe", description="Gemini 3.5 Transcribe"),
+            _native_model("models/gemini-transcribe-1", description="Gemini Transcribe 1"),
+            _native_model("models/gemini-2.5-computer-use", description="Computer Use Preview"),
+            _native_model("models/gemini-2.5-flash", description="Agentic coding, computer science"),
+            _native_model("models/gemini-3-pro", description="Musical-ish multimodal model"),
+        ],
+    }
+    _install_get(monkeypatch, _FakeResponse(200, body))
+    p = GeminiProvider(api_key="k", model="m")
+    assert await p.list_models() == ["gemini-2.5-flash", "gemini-3-pro"]
+
+
+class _PagedGetClient(_FakeGetClient):
+    def __init__(self, bodies: list[dict]) -> None:
+        super().__init__(_FakeResponse(200, {}))
+        self._bodies = bodies
+        self.urls: list[str] = []
+
+    async def get(self, url: str, *, headers: dict | None = None) -> _FakeResponse:
+        self.urls.append(url)
+        return _FakeResponse(200, self._bodies[min(len(self.urls), len(self._bodies)) - 1])
+
+
+@pytest.mark.asyncio
+async def test_list_models_reads_every_page_before_filtering(monkeypatch):
+    # the flagged model is on page 2, its derivative on page 1; a repeated
+    # token ends the loop
+    client = _PagedGetClient([
+        {"models": [_native_model("models/lyria-3-pro-preview"),
+                    _native_model("models/gemini-2.5-flash")], "nextPageToken": "t/1"},
+        {"models": [_native_model("models/lyria-4", description="Music Generation model")],
+         "nextPageToken": "t/1"},
+    ])
+
+    class _ShimHttpx:
+        AsyncClient = lambda *a, **kw: client  # noqa: E731
+
+    monkeypatch.setattr(gemini_mod, "httpx", _ShimHttpx)
+    p = GeminiProvider(api_key="k", model="m")
+    assert await p.list_models() == ["gemini-2.5-flash"]
+    assert client.urls == [_NATIVE_MODELS_URL, _NATIVE_MODELS_URL + "?pageToken=t/1"]
 
 
 @pytest.mark.asyncio

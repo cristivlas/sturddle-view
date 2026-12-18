@@ -19,6 +19,7 @@ import logging
 import re
 from http import HTTPStatus
 from typing import Any, AsyncIterator
+from urllib.parse import quote
 
 import httpx
 
@@ -64,6 +65,18 @@ _OPENAI_SUFFIX = "/openai"
 # embedding/predict-only SKUs. (Image/tts variants also advertise it but
 # still 400 on the chat surface -- see list_models for why they're kept.)
 _CHAT_GENERATION_METHOD = "generateContent"
+
+# Words in a model's description that mark it, and its whole family, as not
+# for chat ("Music Generation model": lyria-4 hides lyria-3-pro-preview too).
+# Whole words (or runs of them), case-insensitive.
+_NON_CHAT_WORDS = frozenset({"music", "agent", "transcribe", "research", "computer use"})
+_WORD_RE = re.compile(r"[a-z]+")
+
+# Model-name parts that vary within a family: versions, dates, channels.
+_VARIANT_PART_RE = re.compile(r"\d[\w.]*|preview|latest|exp(?:erimental)?")
+
+# Native model field: a short human-readable description.
+_DESCRIPTION_FIELD = "description"
 
 # Native model names carry this prefix ("models/gemini-2.5-flash").
 _NATIVE_MODEL_PREFIX = "models/"
@@ -202,6 +215,44 @@ async def _split_thoughts(inner: AsyncIterator[ProviderChunk]) -> AsyncIterator[
         yield piece(buf)
 
 
+def _model_id(model: dict) -> str:
+    return model["name"].removeprefix(_NATIVE_MODEL_PREFIX)
+
+
+def _model_family(model_id: str) -> tuple[str, ...]:
+    """The name parts a family's versions share: gemini-3.5-transcribe and
+    gemini-transcribe-1 -> (gemini, transcribe)."""
+    return tuple(p for p in model_id.lower().split("-") if not _VARIANT_PART_RE.fullmatch(p))
+
+
+def _non_chat_families(models: list[dict]) -> dict[tuple[str, ...], tuple[str, str]]:
+    """Families of the models whose description has a _NON_CHAT_WORDS word,
+    each with the first such model and its word."""
+    out = {}
+    for m in models:
+        if (word := _non_chat_word(m)) and (family := _model_family(_model_id(m))):
+            out.setdefault(family, (_model_id(m), word))
+    return out
+
+
+def _non_chat_word(model: dict) -> str | None:
+    """A _NON_CHAT_WORDS entry in the model's description, if any."""
+    text = " " + " ".join(_WORD_RE.findall(str(model.get(_DESCRIPTION_FIELD) or "").lower())) + " "
+    return min((w for w in _NON_CHAT_WORDS if f" {w} " in text), default=None)
+
+
+def _blocked_why(model: dict, blocked: dict[tuple[str, ...], tuple[str, str]]) -> str | None:
+    """Why `model` is hidden: its description, or its family being a blocked
+    one or extending one (lyria-pro of lyria); None when it is not."""
+    if word := _non_chat_word(model):
+        return f'described as "{word}"'
+    family = _model_family(_model_id(model))
+    for b, (flagged, word) in blocked.items():
+        if family[:len(b)] == b:
+            return f'family of {flagged}, described as "{word}"'
+    return None
+
+
 class GeminiProvider(LLMProvider):
     provider_name = PROVIDER_GEMINI
 
@@ -242,37 +293,55 @@ class GeminiProvider(LLMProvider):
     async def list_models(self) -> list[str]:
         """Native /models, kept to those advertising `generateContent`.
 
-        Drops embedding/predict SKUs; image/tts variants stay (they also
-        advertise it but 400 on chat -- no metadata distinguishes them, and
-        a name blocklist risks hiding valid models). Raises on auth/network
-        failure so the UI falls back to free-text entry.
+        Drops embedding/predict SKUs, and the families of models whose
+        description names a non-chat use (_NON_CHAT_WORDS). Image/tts
+        variants stay (they also advertise it but 400 on chat -- no
+        metadata distinguishes them). Raises on auth/network failure so
+        the UI falls back to free-text entry.
         """
         self._require_api_key(self._api_key)
         url = f"{self._native_base()}/models"
+        models: list[dict] = []
+        page = ""
+        seen_pages: set[str] = set()
         async with httpx.AsyncClient(timeout=CONTROL_TIMEOUT_S) as client:
-            resp = await client.get(url, headers=self._native_headers())
-            if resp.status_code != HTTPStatus.OK:
-                raise RuntimeError(
-                    f"{PROVIDER_GEMINI} /models returned {resp.status_code}: "
-                    f"{extract_error_message(resp.text)}"
-                )
-            body = resp.json()
-        models = body.get("models") or []
+            # every page first: a family is flagged by any of its members
+            while True:
+                page_url = f"{url}?pageToken={quote(page)}" if page else url
+                resp = await client.get(page_url, headers=self._native_headers())
+                if resp.status_code != HTTPStatus.OK:
+                    raise RuntimeError(
+                        f"{PROVIDER_GEMINI} /models returned {resp.status_code}: "
+                        f"{extract_error_message(resp.text)}"
+                    )
+                body = resp.json()
+                models += [
+                    m for m in body.get("models") or [] if isinstance(m, dict) and m.get("name")
+                ]
+                page = body.get("nextPageToken") or ""
+                if not page or page in seen_pages:  # a repeated token would loop forever
+                    break
+                seen_pages.add(page)
+        blocked = _non_chat_families(models)
         ids: list[str] = []
+        hidden: dict[str, str] = {}
         for m in models:
-            if not isinstance(m, dict):
-                continue
-            name = m.get("name")
-            methods = m.get("supportedGenerationMethods") or []
-            if not name or _CHAT_GENERATION_METHOD not in methods:
-                continue
             # Strip the native prefix so the dropdown shows bare ids the
             # chat endpoint also accepts.
-            model_id = name.removeprefix(_NATIVE_MODEL_PREFIX)
+            model_id = _model_id(m)
+            methods = m.get("supportedGenerationMethods") or []
+            if _CHAT_GENERATION_METHOD not in methods:
+                hidden[model_id] = f"no {_CHAT_GENERATION_METHOD}"
+                continue
+            if why := _blocked_why(m, blocked):
+                hidden[model_id] = why
+                continue
             ids.append(model_id)
             # An absent field says nothing; only an explicit false counts.
             if m.get(_THINKING_FIELD) is False:
                 self._no_thinking.add(model_id)
+        for model_id, why in sorted(hidden.items()):
+            log.info("%s: hiding %s: %s", PROVIDER_GEMINI, model_id, why)
         return sorted(set(ids))
 
     def _effort(self, thinks: bool) -> str:
