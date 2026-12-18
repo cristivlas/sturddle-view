@@ -2468,10 +2468,11 @@ body .side-popover.popover-floating {
    --sb-arrow-secondary the AI's pick, --sb-arrow-alt its book alternatives.
    A theme's --theme-arrow* (set on its own board style) wins over each. */
 .cm-chessboard { --sb-arrow: var(--theme-arrow, #1e3a8a); --sb-arrow-secondary: var(--theme-arrow-secondary, #334155); --sb-arrow-alt: var(--theme-arrow-alt, #0f766e); }
-.cm-chessboard.green { --sb-arrow-secondary: var(--theme-arrow-secondary, #1f2937); --sb-arrow-alt: var(--theme-arrow-alt, #c2410c); }
+.cm-chessboard.green { --sb-arrow-secondary: var(--theme-arrow-secondary, #ffd21f); --sb-arrow-outline: #2b2400; --sb-arrow-alt: var(--theme-arrow-alt, #c2410c); }
 .cm-chessboard.blue { --sb-arrow-secondary: var(--theme-arrow-secondary, #7e22ce); --sb-arrow-alt: var(--theme-arrow-alt, #15803d); }
 .cm-chessboard.black-and-white { --sb-arrow-secondary: var(--theme-arrow-secondary, #286586); }
-.cm-chessboard.chess-club { --sb-arrow: var(--theme-arrow, #334155); --sb-arrow-secondary: var(--theme-arrow-secondary, #166534); }
+.cm-chessboard.chess-club { --sb-arrow: var(--theme-arrow, #334155); --sb-arrow-secondary: var(--theme-arrow-secondary, #ffbf85); --sb-arrow-outline: #3a1d0a; }
+.cm-chessboard.default, .cm-chessboard.default-contrast { --sb-arrow-secondary: var(--theme-arrow-secondary, #e0a050); --sb-arrow-outline: #3b2410; }
 /* Dark outline, then a white halo around it. One end shape and opacity for
    every line: the vendor's butt-ended secondary would leave a stacked round
    end showing. */
@@ -2483,6 +2484,15 @@ body .side-popover.popover-floating {
 .cm-chessboard .arrow-secondary .arrow-line { stroke: var(--sb-arrow-secondary); }
 .cm-chessboard .arrow-info .arrow-head { fill: var(--sb-arrow-alt); }
 .cm-chessboard .arrow-info .arrow-line { stroke: var(--sb-arrow-alt); }
+/* light ai arrows (green's yellow, the tan boards' caramel and apricot,
+   staunty's orange): mostly opaque, with a dark edge for the light squares. */
+:is(.cm-chessboard.green, .cm-chessboard.default, .cm-chessboard.default-contrast, .cm-chessboard.chess-club,
+    .cm-chessboard.sturddle-staunty) .arrow-secondary .arrow-line { opacity: 0.85; }
+:is(.cm-chessboard.green, .cm-chessboard.default, .cm-chessboard.default-contrast, .cm-chessboard.chess-club,
+    .cm-chessboard.sturddle-staunty) .arrow-secondary {
+  filter: drop-shadow(0 0 1px var(--sb-arrow-outline)) drop-shadow(0 0 1px var(--sb-arrow-outline))
+    drop-shadow(0 0 1px var(--sb-arrow-outline));
+}
 /* MultiPV line number on its arrow (numbered-arrows.js). */
 .cm-chessboard .arrow-badge { pointer-events: none; }
 .cm-chessboard .arrow-badge circle { fill: #111; }
@@ -2515,8 +2525,9 @@ body .side-popover.popover-floating {
   --sb-coord-on-dark: #fff;
   --sb-coord-on-light: #005f73;
   --sb-arrow: var(--theme-arrow, #003f5c);
-  --sb-arrow-secondary: var(--theme-arrow-secondary, #8a2f00);
+  --sb-arrow-secondary: var(--theme-arrow-secondary, #ff8f1f);
   --sb-arrow-alt: var(--theme-arrow-alt, #4b1d8f);
+  --sb-arrow-outline: #3d1600;
 }
 
 /* Wine: classic pieces over a soft wine board. */
@@ -2525,14 +2536,15 @@ body .side-popover.popover-floating {
   --sb-light: #ead9d6;
   --sb-marker: #3b0a1a;
   --sb-arrow: var(--theme-arrow, #ffc61a);
-  --sb-arrow-secondary: var(--theme-arrow-secondary, #4a0a20);
+  --sb-arrow-secondary: var(--theme-arrow-secondary, #ee7193);
   --sb-arrow-alt: var(--theme-arrow-alt, #c9701a);
   --sb-arrow-opacity: 0.85;
   --sb-arrow-outline: #4a0a20;
 }
-/* Gold needs a dark edge on the light squares; stacked soft shadows give
+/* Gold and rose need a dark edge on the light squares; stacked soft shadows give
    one, as unblurred ones alias. */
-.cm-chessboard.sturddle-wine .arrow-success {
+.cm-chessboard.sturddle-wine .arrow-success,
+.cm-chessboard.sturddle-wine .arrow-secondary {
   filter: drop-shadow(0 0 1px var(--sb-arrow-outline)) drop-shadow(0 0 1px var(--sb-arrow-outline))
     drop-shadow(0 0 1px var(--sb-arrow-outline));
 }
