@@ -310,6 +310,12 @@ export function sliderRowHtml({ min = 0, max, step, value, unit = PCT_SUFFIX, ke
     + `<span class="${SLIDER_VAL_CLASS}">${value}${unit}</span></li>`;
 }
 
+// A slider submenu: { label, min?, max, step, unit?, disabled? } at `value`;
+// key tells a menu's sliders apart.
+export function sliderSubmenuHtml({ label, min, max, step, unit, disabled }, value, key = null) {
+  return submenuHtml(label, sliderRowHtml({ min, max, step, unit, value, key }), !!disabled?.());
+}
+
 // Wires a slider row in `menu` (the one with `key`, else the first), if
 // there is one: onInput(value) while dragging, onChange(value) on release.
 export function wireSliderRow(menu, { onInput, onChange, unit = PCT_SUFFIX, key = null }) {

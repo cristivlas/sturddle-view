@@ -51,8 +51,9 @@ const STANDINGS_COLUMNS = [
     cell: ({ engine: e }) => ordoCell(e) },
 ];
 
-// fade: its panel's fader, for Transparency in the Columns menu (Studio only).
-export function makeStandingsBody({ fade = null } = {}) {
+// look: its panel's, for Transparency and Text color in the Columns menu
+// (Studio only).
+export function makeStandingsBody({ look = null } = {}) {
   const el = document.createElement("div");
   el.className = "wb-standings";
   el.innerHTML = `
@@ -72,7 +73,7 @@ export function makeStandingsBody({ fade = null } = {}) {
         stackKey: STORAGE_KEY.TOURNAMENTS_STANDINGS_STACK,
         defaultState: { key: "pct", dir: SORT_DIR.DESC },
       },
-      resize: true, reorder: true, hide: true, fit: true, fade, rowNav: {},
+      resize: true, reorder: true, hide: true, fit: true, look, rowNav: {},
     },
     rowAttrs: (r) => ({ "data-id": r.name }),
   });

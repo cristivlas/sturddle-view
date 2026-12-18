@@ -34,7 +34,8 @@ import { mqMobile, mqMobileHPlay } from "./breakpoints.js";
 import { APP_EVT } from "./app-events.js";
 import { KIND } from "./game-events.js";
 import { createEvalBar, EVAL_EMPTY_CLASS } from "./eval-graph.js";
-import { attachPanelMenu, COPY_LABEL, createPanelFade } from "./panel-fade.js";
+import { createPanelLook } from "./panel-look.js";
+import { attachPanelMenu, COPY_LABEL } from "./panel-menu.js";
 import { createPvTable } from "./pv-table.js";
 import { STORAGE_KEY } from "./storage-keys.js";
 import { loadJson, saveJson, loadRaw, saveRaw } from "./storage.js";
@@ -721,10 +722,11 @@ export function createDockableWindow(config) {
     // restoreDebugWindows) while still docking into the shared column, for
     // windows whose open/close is owned by their own state machine.
     selfManaged = false,
-    // Storage key of the body's Transparency: the window owns its fader (build
-    // gets it, for a table to add its share), shown in its right-click menu
-    // under any actions build passes to setActions.
+    // Storage keys of the body's Transparency and Text color: the window owns
+    // its look (build gets it, for a table to add its share), shown in its
+    // right-click menu under any actions build passes to setActions.
     fadeKey = null,
+    inkKey = null,
     // Called with the body when toggle() revives one kept by a nav detach:
     // reattaching resets its scroll positions.
     onRestore = null,
@@ -1032,25 +1034,25 @@ export function createDockableWindow(config) {
     persistOpen(true);
     const kept = body;
     if (!body) {
-      const fade = fadeKey ? createPanelFade(null, { storageKey: fadeKey }) : null;
+      const look = fadeKey || inkKey ? createPanelLook(null, { fadeKey, inkKey }) : null;
       // The body may hand its own actions to the window's right-click menu,
       // at any time: the menu reads this list at each open. A window with
-      // neither actions nor a fade gets no menu.
+      // neither actions nor a look gets no menu.
       const actions = [];
       let menuOff = null;
       // This build's body: a late call from a torn-down one attaches nothing.
       let own = null;
-      const ensureMenu = () => { menuOff ??= attachPanelMenu(own, { fade, actions }); };
+      const ensureMenu = () => { menuOff ??= attachPanelMenu(own, { look, actions }); };
       const setActions = (list) => {
         actions.splice(0, actions.length, ...list);
         if (own && own === body && actions.length) ensureMenu();
       };
-      body = own = build(events, { setOff, fade, setActions });
-      // The window owns its body's fader and menu; their teardown joins the body's.
-      fade?.attach(body);
-      if (fade || actions.length) ensureMenu();
+      body = own = build(events, { setOff, look, setActions });
+      // The window owns its body's look and menu; their teardown joins the body's.
+      look?.attach(body);
+      if (look || actions.length) ensureMenu();
       const builtOff = off;
-      off = () => { builtOff?.(); menuOff?.(); fade?.destroy(); };
+      off = () => { builtOff?.(); menuOff?.(); look?.destroy(); };
     }
     if (isMobileLayout() && getInlineEl?.()) {
       inline();
@@ -1332,10 +1334,10 @@ function pvTableIsExempt(target) {
 let pvTableApi = null;
 export function clearSearchLines() { pvTableApi?.clear(); }
 
-function buildPvTableBody(events, { setOff, fade }) {
+function buildPvTableBody(events, { setOff, look }) {
   const pvt = createPvTable({
     layoutKey: STORAGE_KEY.PVTABLE_LAYOUT,
-    fade,
+    look,
     onActivate(handle) {
       return !!pvLineBoard?.playLine(handle.frames, {
         pvUci: handle.pvUci,
@@ -1377,6 +1379,7 @@ const pvTable = createDockableWindow({
   winStateKey: PV_WIN_STATE_KEY,
   dockedKey: PV_DOCKED_KEY,
   fadeKey: PV_FADE_KEY,
+  inkKey: STORAGE_KEY.PVTABLE_INK,
   openKey: PV_OPEN_KEY,
   defaultW: () => rightColumnWidth(560),
   defaultH: 260,

@@ -513,6 +513,8 @@ async def test_keyboard_tab_order_and_enter(server, make_page):
 
 _FOCUSED_FID = "() => document.activeElement.dataset.fid"
 _FADE_LABEL = "Transparency"
+_INK_LABEL = "Text color"
+_FOCUSED_TEXT = "() => document.activeElement.textContent.trim()"
 _FADE_DISABLED = f"""() => [...document.querySelectorAll('{MENU} .tmb-dd-submenu > button')]
   .find((b) => b.textContent.trim() === '{_FADE_LABEL}')?.disabled ?? null"""
 
@@ -541,10 +543,12 @@ async def test_columns_menu_arrow_keys(server, make_page):
     await wait_eval(page, f"() => ({_LABELS})().includes('G')", False)
     await wait_eval(page, _FOCUSED_FID, "games:toggle")
 
-    # The Transparency submenu trigger is the last row, grayed out with no
-    # wallpaper, so End skips it to Reset above.
+    # Transparency is grayed out with no wallpaper, so Up from the last row
+    # (Text color) skips it to Reset.
     await wait_eval(page, _FADE_DISABLED, True)
     await page.keyboard.press("End")
+    await wait_eval(page, _FOCUSED_TEXT, _INK_LABEL)
+    await page.keyboard.press("ArrowUp")
     await wait_eval(page, _FOCUSED_FID, "reset")
     await page.keyboard.press("Home")
     await wait_eval(page, _FOCUSED_FID, "name:1")

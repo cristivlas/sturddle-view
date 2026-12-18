@@ -15,9 +15,9 @@ import { ARROW_CLASS, ARROW_DESC, TH_LABEL_CLASS, TH_SORTABLE_CLASS } from "./co
 import { ESCAPE_KEY } from "./keys.js";
 import {
   attachMenuNav, claimContextMenu, focusFirstItem, isKeyboardContextMenu, makeMenuHost,
-  MENU_CHECKED_CLASS, MENU_SEPARATOR_HTML, positionMenuAt, wireMenuToggle, wireSliderRow,
+  MENU_CHECKED_CLASS, MENU_SEPARATOR_HTML, positionMenuAt, wireMenuToggle,
 } from "./menu-nav.js";
-import { fadeMenuHtml, RESET_LABEL } from "./panel-fade.js";
+import { RESET_LABEL } from "./panel-menu.js";
 import { applySplitColWidths, wireSplitScroll } from "./split-table.js";
 import { escapeHtml, rafCoalesce } from "./wb-utils.js";
 
@@ -208,9 +208,9 @@ function menuHtml(layout, byKey, traits, visibleCount) {
   }).join("");
   const action = (name, label, checked = false) => `<li>${menuBtnHtml(name,
     `tmb-dd-item${checked ? ` ${MENU_CHECKED_CLASS}` : ""}`, label, { attrs: ` data-action="${name}"` })}</li>`;
-  const fade = traits.fade ? fadeMenuHtml(traits.fade.pct) : "";
+  const look = traits.look?.menuHtml() ?? "";
   return items + MENU_SEPARATOR_HTML + (traits.fit ? action(MENU_ACTION.FIT, FIT_LABEL, layout.auto) : "")
-    + action(MENU_ACTION.RESET, RESET_LABEL) + (fade ? MENU_SEPARATOR_HTML + fade : "");
+    + action(MENU_ACTION.RESET, RESET_LABEL) + (look ? MENU_SEPARATOR_HTML + look : "");
 }
 
 // Visible boundary nearest x: 0 = before the first column, n = after the
@@ -443,8 +443,8 @@ function naturalWidths({ wrap, headTable, bodyTable, thead, tbody }) {
 // The Columns menu: a top-layer popover (escapes the scrollers' and WinBox's
 // clip) rebuilt from html() on open. A control's click runs onAction({
 // action, key, dir }), which re-lays out the table; the menu then refocuses.
-// The Transparency slider, if any, reports to onFade { onInput, onChange }.
-function createColumnsMenu({ wrap, thead, html, onAction, onFade }) {
+// look (its panel's) wires its own controls.
+function createColumnsMenu({ wrap, thead, html, onAction, look }) {
   const menu = document.createElement("ul");
   menu.className = "tmb-dropdown dt-menu";
   menu.setAttribute("popover", "auto");
@@ -452,7 +452,7 @@ function createColumnsMenu({ wrap, thead, html, onAction, onFade }) {
   // Rebuilt in place on every change; the caller restores focus.
   const render = () => {
     menu.innerHTML = html();
-    if (onFade) wireSliderRow(menu, onFade);
+    look?.wire(menu);
   };
   const isOpen = () => menu.matches(":popover-open");
 
@@ -559,7 +559,7 @@ export function createColumnHeader({
   classes,           // { wrap, headScroll, headTable, bodyScroll, bodyTable }
   unit = WIDTH_UNIT.PCT, // px needs a pinEnd column to fill the rest
   minPct,            // pct floor per column
-  traits = {},       // { resize?, reorder?, hide?, fit?, fade? (its panel's fader) }
+  traits = {},       // { resize?, reorder?, hide?, fit?, look? (its panel's) }
   dragLineHeight,    // see attachColumnResize
   onLayout,          // (shownCols) after every header rebuild
   onSizes,           // () after widths are applied, drags included
@@ -573,7 +573,7 @@ export function createColumnHeader({
     return reconcileLayout(columns, saved, !traits.reorder, unit);
   };
   let layout = loadLayout();
-  const hasMenu = traits.reorder || traits.hide || traits.fit || traits.fade;
+  const hasMenu = traits.reorder || traits.hide || traits.fit || traits.look;
 
   const wrap = document.createElement("div");
   wrap.className = classes.wrap;
@@ -651,7 +651,7 @@ export function createColumnHeader({
   roomObserver?.observe(headTable);
   // The table's share of its panel's fade: its own backgrounds, header cells
   // and lines.
-  const removeFadePart = traits.fade?.addPart({
+  const removeFadePart = traits.look?.fade?.addPart({
     ownEls: () => [wrap, headScroll, headTable, bodyScroll, bodyTable, ...thead.querySelectorAll("th")],
     lineTables: [headTable, bodyTable],
   });
@@ -719,7 +719,7 @@ export function createColumnHeader({
       });
     }
     // The header cells are new.
-    traits.fade?.rescan();
+    traits.look?.fade?.rescan();
     menu?.refresh();
     onLayout?.(cols);
     autoFit?.schedule();
@@ -761,7 +761,7 @@ export function createColumnHeader({
       if (layout.auto) fitColumns();
     } else {
       layout = reconcileLayout(columns, {}, !traits.reorder, unit);
-      traits.fade?.reset();
+      traits.look?.reset();
     }
     saveLayout();
     relayout();
@@ -771,10 +771,7 @@ export function createColumnHeader({
     ? createColumnsMenu({
       wrap, thead, onAction: applyMenuAction,
       html: () => menuHtml(layout, byKey, traits, visibleCols().length),
-      onFade: traits.fade && {
-        onInput: (pct) => traits.fade.set(pct),
-        onChange: () => traits.fade.save(),
-      },
+      look: traits.look,
     })
     : null;
 

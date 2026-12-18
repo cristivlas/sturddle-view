@@ -44,6 +44,7 @@ export const STORAGE_KEY = {
   AI_TITLE_MODEL: "sturddle:ai:title-model",
   AI_THINKING_OPEN: "sturddle:ai:thinking-open",
   AI_FADE: "sturddle:ai:fade",
+  AI_INK: "sturddle:ai:ink",
 
   // Commentary window state.
   COMMENTARY_GEO: "sturddle:commentary:geo",
@@ -67,6 +68,7 @@ export const STORAGE_KEY = {
   PVTABLE_WIN_STATE: "sturddle:pvtable:winstate",
   PVTABLE_DOCKED: "sturddle:pvtable:docked",
   PVTABLE_FADE: "sturddle:pvtable:fade",
+  PVTABLE_INK: "sturddle:pvtable:ink",
   PVTABLE_OPEN: "sturddle:pvtable:open",
   // Column layout; the value predates it (saved widths migrate).
   PVTABLE_LAYOUT: "sturddle:pvtable:colWidths",
@@ -85,6 +87,8 @@ export const STORAGE_KEY = {
   STUDIO_LEFT_FOLDED: "sturddle:studio:leftFolded",
   STUDIO_LEFT_FADE: "sturddle:studio:leftFade",
   STUDIO_RIGHT_FADE: "sturddle:studio:rightFade",
+  STUDIO_LEFT_INK: "sturddle:studio:leftInk",
+  STUDIO_RIGHT_INK: "sturddle:studio:rightInk",
   FROST: "sturddle:frost",
   BOARD_FADE: "sturddle:board:fade",
   THEME_PRESET: "sturddle:theme:preset",

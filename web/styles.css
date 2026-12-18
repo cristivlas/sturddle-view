@@ -2,6 +2,11 @@
   --bg: #1d1f24;
   --fg: #e8e8e8;
   --muted: #9a9a9a;
+  /* The app's own text colors, resolved here: a panel's Text color
+     (panel-ink.js) overrides --fg and the muted ones, never these. */
+  --app-fg: var(--fg);
+  --app-muted: var(--muted);
+  --app-muted-bright: var(--muted-bright);
   --muted-bright: #aaa;
   --scrollbar-thumb: rgba(255, 255, 255, 0.18);
   /* WebKit/Chromium scrollbar thickness (Firefox keeps its own thin). */
@@ -3566,6 +3571,10 @@ wa-dialog .settings-tabs wa-tab-panel[name="tournament"] > * + * {
 .tmb-item:hover:not(:disabled), .tmb-menu.open > .tmb-item { background: var(--nav-btn-bg-hover); }
 .tmb-item:disabled { opacity: 0.4; cursor: default; }
 .tmb-dropdown {
+  /* A menu inside a panel keeps the app's text colors, not the panel's. */
+  --fg: var(--app-fg);
+  --muted: var(--app-muted);
+  --muted-bright: var(--app-muted-bright);
   display: none; position: absolute; top: 100%; left: 0; z-index: 9000;
   list-style: none; margin: 0; padding: 6px 0; min-width: 160px;
   background: var(--panel-bg);
@@ -3613,16 +3622,16 @@ wa-dialog .settings-tabs wa-tab-panel[name="tournament"] > * + * {
 }
 
 /* column-header.js columns menu, ribbon-overflow.js and header-menu.js ellipsis
-   menus, wallpaper.js and panel-fade.js menus: top-layer popovers reusing the
+   menus, wallpaper.js and panel-menu.js menus: top-layer popovers reusing the
    .tmb-dropdown look. Must follow .tmb-dropdown: same specificity, fixed
    placement (JS sets top/left) overrides its absolute one. */
-.dt-menu, .ribbon-more-menu, .header-more-menu, .wallpaper-menu, .panel-fade-menu {
+.dt-menu, .ribbon-more-menu, .header-more-menu, .wallpaper-menu, .panel-menu {
   position: fixed; inset: auto; color: var(--fg);
   /* JS max-height (viewport room) includes padding/border; tall menus scroll. */
   box-sizing: border-box; overflow-y: auto;
 }
 .dt-menu:popover-open, .ribbon-more-menu:popover-open, .header-more-menu:popover-open,
-.wallpaper-menu:popover-open, .panel-fade-menu:popover-open { display: block; }
+.wallpaper-menu:popover-open, .panel-menu:popover-open { display: block; }
 /* Vertical ribbon overflow (ribbon-overflow.js): items keep their size, so a
    short rail overflows into the ellipsis menu instead of squashing them. */
 .ribbon-overflow-managed > * { flex-shrink: 0; }
@@ -4085,7 +4094,7 @@ button.recents-btn:disabled { opacity: 0.4; cursor: default; }
 /* The Columns menu scrolls (one row per column), so its flyout is fixed,
    escaping the clip; menu-nav.js places it. Same for the panel menu (it
    shares the scrolling base rule). */
-:is(.dt-menu, .panel-fade-menu) .tmb-dd-submenu > .tmb-dropdown { position: fixed; }
+:is(.dt-menu, .panel-menu) .tmb-dd-submenu > .tmb-dropdown { position: fixed; }
 .flyout-left .tmb-dd-submenu > .tmb-dropdown { left: auto; right: 100%; }
 /* Slider flyout rows (menu-nav.js). Outranks .tmb-dropdown > li's zero padding. */
 .tmb-dropdown > li.menu-slider { display: flex; align-items: center; gap: 12px; padding: 12px 18px; }
@@ -4109,6 +4118,28 @@ button.recents-btn:disabled { opacity: 0.4; cursor: default; }
 [data-fade] :is(.play-ai-status, .play-ai-prose, .play-ai-engine-only):not(.play-ai-revision-body > *) {
   background-color: var(--fade-bg);
 }
+/* Panel Text color (panel-ink.js): the panel sets its own --fg; this makes it
+   repaint its text with it (it inherits body's color, resolved there), and
+   its secondary text dimmer shades of it. */
+[data-ink] {
+  color: var(--fg);
+  --muted: color-mix(in srgb, var(--fg) 65%, transparent);
+  --muted-bright: color-mix(in srgb, var(--fg) 75%, transparent);
+}
+/* Its menus keep the app's (.tmb-dropdown resets --fg), not inherit the panel's. */
+[data-ink] .tmb-dropdown { color: var(--fg); }
+/* Its swatch row: one menu row (menu-nav.js), Left/Right between swatches. */
+.tmb-dropdown > li.ink-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 8px 12px; }
+.ink-swatch {
+  /* Fills its grid cell (the flyout's min width), square; height: auto undoes
+     Web Awesome's native button height. */
+  width: 100%; height: auto; aspect-ratio: 1; padding: 0; border-radius: 3px; cursor: pointer;
+  border: 1px solid var(--muted);
+}
+/* The current pick: an inner ring, so the focus outline still tells apart. */
+.ink-swatch.is-on { box-shadow: inset 0 0 0 2px var(--panel-bg), inset 0 0 0 4px var(--accent); }
+/* Keyboard focus only: mouse-driven menus drop rings (menu-nav.js). */
+.tmb-dropdown .ink-swatch:focus-visible:not(.menu-pointer *) { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* Footer spans the wall: the progress bar / LLR meter fills it; a tally sits left. */
 .iw-footer {
@@ -5534,6 +5565,9 @@ wa-dialog.tournament-form-dialog::part(footer) {
   margin-right: 0.4em; border-radius: 50%; font-size: 0.85em; font-weight: 600;
   text-align: center; vertical-align: middle; background: #e8e8e8; color: #111; user-select: none;
 }
+/* With a Text color (panel-ink.js): the rank badge filled with it and
+   numbered black or white, whichever reads. */
+[data-ink] .wb-pv-rank { background: var(--fg); color: oklch(from var(--fg) clamp(0, (0.6 - l) * 1000, 1) 0 0); }
 .wb-pvtable-tbl tr.wb-pv-showable:hover { cursor: pointer; background: var(--wa-color-surface-raised); }
 .wb-pvtable-tbl tr.wb-pv-row-playing { background: var(--wa-color-surface-raised); }
 .wb-pvtable-tbl .wb-pv-move-current { background: var(--wa-color-focus, var(--wa-color-brand-60)); border-radius: 2px; }

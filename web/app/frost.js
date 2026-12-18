@@ -2,7 +2,7 @@
 // the wallpaper behind it. One setting app-wide, saved in the browser, set
 // from any frosted panel's right-click menu.
 
-import { attachPanelMenu, RESET_LABEL } from "./panel-fade.js";
+import { attachPanelMenu, RESET_LABEL } from "./panel-menu.js";
 import { STORAGE_KEY } from "./storage-keys.js";
 import { loadJson, saveJson } from "./storage.js";
 import { themeFrost } from "./theme-preset.js";
