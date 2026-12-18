@@ -214,7 +214,7 @@ _GLOBAL_THINKING_ATTRS = {
 _PROVIDER_THINKING_BUDGET_TOKENS = {PROVIDER_OLLAMA: _DEFAULT_OLLAMA_THINKING_BUDGET_TOKENS}
 # Union over providers; "" = the provider's default. A provider ignores a
 # level its model doesn't take.
-VALID_AI_THINKING_EFFORTS = {"", "low", "medium", "high", "xhigh", "max"}
+VALID_AI_THINKING_EFFORTS = {"", "minimal", "low", "medium", "high", "xhigh", "max"}
 AI_MAX_TOOL_ROUNDS_KEY = "ai_max_tool_rounds"
 AI_VERIFIER_MAX_ROUNDS_KEY = "ai_verifier_max_rounds"
 AI_ANALYZE_MAX_DEPTH_KEY = "ai_analyze_max_depth"

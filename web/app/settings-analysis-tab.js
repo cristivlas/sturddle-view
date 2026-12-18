@@ -22,7 +22,7 @@ const THINKING_MODE_NONE = "none";
 const THINKING_CAPS_UNKNOWN = { mode: "toggle", always_on: false, efforts: [] };
 // "" = the model's own default level.
 const THINKING_EFFORT_LABELS = {
-  "": "Default", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",
+  "": "Default", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",
 };
 const AI_MAX_TOOL_ROUNDS_KEY = "ai_max_tool_rounds";
 const AI_VERIFIER_MAX_ROUNDS_KEY = "ai_verifier_max_rounds";
@@ -320,7 +320,7 @@ function buildAiUrlRow({ initial, dialog, putSettings, onUrlCommitted, isExitTar
 // controls, so `getCaps` is injected (the model-row interplay lives in the
 // controller). The values are the selected model's own: `load` takes them
 // from a settings snapshot, on every model change.
-function buildAiThinkingRow({ initial, putSettings, getCaps }) {
+function buildAiThinkingRow({ initial, putSettings, getCaps, getModel }) {
   const divider = document.createElement("hr");
   divider.className = "settings-divider";
   const row = document.createElement("div");
@@ -349,9 +349,10 @@ function buildAiThinkingRow({ initial, putSettings, getCaps }) {
   });
   mode.append(offOpt, onOpt);
   row.append(mode, budget, effort);
-  // The selected model's saved values.
+  // The selected model's saved values, and the model they belong to.
   let enabled = false;
   let savedEffort = "";
+  let loadedModel = "";
   // Efforts the effort select currently lists (joined), to rebuild it
   // only when they change.
   let listedEfforts = null;
@@ -369,26 +370,38 @@ function buildAiThinkingRow({ initial, putSettings, getCaps }) {
     // a level this model doesn't take reads as its default (the first)
     effort.value = efforts.includes(savedEffort) ? savedEffort : (efforts[0] ?? "");
   };
+  // saved values the model can't take are overwritten, so they never
+  // reach the UI; only once the values and the caps are the same model's
+  const dropIncompatible = (caps) => {
+    if (caps === THINKING_CAPS_UNKNOWN || getModel() !== loadedModel) return;
+    const fix = {};
+    if (enabled && caps.mode === THINKING_MODE_NONE) {
+      enabled = false;
+      fix[AI_THINKING_ENABLED_KEY] = false;
+    }
+    if (savedEffort && !caps.efforts.includes(savedEffort)) {
+      savedEffort = "";
+      fix[AI_THINKING_EFFORT_KEY] = "";
+    }
+    if (Object.keys(fix).length) putThinking(fix);
+  };
   const sync = () => {
     const caps = getCaps();
-    const unsupported = caps.mode === THINKING_MODE_NONE;
-    // A model without thinking shows the row only while it is still on
-    // (a default from before the setting was per model), to turn it off.
-    row.style.display = unsupported && !enabled ? "none" : "";
+    dropIncompatible(caps);
+    row.style.display = caps.mode === THINKING_MODE_NONE ? "none" : "";
     const on = enabled || caps.always_on;
     offOpt.disabled = caps.always_on;
-    onOpt.textContent = unsupported ? "On (unsupported)"
-      : caps.always_on ? "Always on"
+    onOpt.textContent = caps.always_on ? "Always on"
       : caps.mode === THINKING_MODE_ADAPTIVE ? "On (adaptive)" : "On";
     mode.value = on ? "on" : "off";
     const showBudget = on && caps.mode === THINKING_MODE_EXTENDED;
     budget.style.display = showBudget ? "" : "none";
     budget.disabled = !showBudget;
-    const efforts = unsupported ? [] : caps.efforts;
-    syncEffortOptions(efforts);
-    effort.style.display = on && efforts.length ? "" : "none";
+    syncEffortOptions(caps.efforts);
+    effort.style.display = on && caps.efforts.length ? "" : "none";
   };
   const load = (settings) => {
+    loadedModel = settings[AI_MODEL_KEY] || "";
     enabled = !!settings[AI_THINKING_ENABLED_KEY];
     savedEffort = settings[AI_THINKING_EFFORT_KEY] || "";
     budget.value = String(settings[AI_THINKING_BUDGET_TOKENS_KEY] || AI_THINKING_BUDGET_MIN);
@@ -495,17 +508,18 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
   } = buildAiModelRow({ initial, putSettings, debounce, isAiOn, saveModel });
 
   // model id -> its thinking controls (/settings/ai/models), for the
-  // current provider's list. Cosmetic only -- the server re-resolves
-  // authoritatively at stream time.
+  // current provider's list. The server re-resolves authoritatively at
+  // stream time; here they pick the controls and drop saved values the
+  // model can't take.
   let aiModelThinking = {};
 
-  const thinkingCaps = () => {
+  const liveModel = () => {
     const live = aiModelSelect.style.display === "none"
       ? aiModelInput.value
       : aiModelSelect.value;
-    const model = live || initial[AI_MODEL_KEY] || "";
-    return (isAiOn() && aiModelThinking[model]) || THINKING_CAPS_UNKNOWN;
+    return live || initial[AI_MODEL_KEY] || "";
   };
+  const thinkingCaps = () => (isAiOn() && aiModelThinking[liveModel()]) || THINKING_CAPS_UNKNOWN;
 
   // Forward-ref bridges: section builders wire these at construction, but
   // the controller fns are defined below. Thunks defer resolution.
@@ -519,7 +533,7 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
     isExitTarget: (el) => !!el && aiProviderRow.contains(el),
   });
   const aiThinking = buildAiThinkingRow({
-    initial, putSettings, getCaps: thinkingCaps,
+    initial, putSettings, getCaps: thinkingCaps, getModel: liveModel,
   });
   // Called on model/provider change to show the model's own controls.
   const syncThinkingOptions = () => aiThinking.sync();
@@ -647,6 +661,8 @@ export function buildAnalysisTab({ api, initial, dialog, engineList, activeEngin
   }
 
   aiProvider.addEventListener("change", async () => {
+    // a list still in flight is the old provider's
+    _modelsFetchSeq++;
     // Provider maps to two server fields: ai_enabled (off iff "Engine
     // only") and -- for a real provider -- ai_provider. "Engine only"
     // never overwrites the remembered LLM provider. After persisting,

@@ -225,12 +225,12 @@ async def test_thinking_on_requests_summary(monkeypatch):
 @pytest.mark.parametrize("effort, sent", [
     ("high", {"effort": "high"}),
     ("", {}),      # nothing saved: the model's default
-    ("max", {}),   # not a level offered here
+    ("max", {}),   # not a level this model takes
 ])
 @pytest.mark.asyncio
 async def test_thinking_effort_setting_reaches_the_wire(monkeypatch, effort, sent):
     cls = _install_stream(monkeypatch)
-    p = OpenAIProvider(api_key="k", model="m", thinking_enabled=True, thinking_effort=effort)
+    p = OpenAIProvider(api_key="k", model="gpt-5.5", thinking_enabled=True, thinking_effort=effort)
     await _drain(p)
     assert cls.last_body["reasoning"] == {**sent, "summary": "auto"}
 
@@ -252,12 +252,12 @@ class _RefusingResponse(_StreamResponse):
 async def test_reasoning_refusal_maps_to_thinking_unsupported(monkeypatch, thinking, error):
     _install_stream(monkeypatch)
     monkeypatch.setattr(_StreamCM, "response_cls", _RefusingResponse)
-    p = OpenAIProvider(api_key="k", model="gpt-4.1", thinking_enabled=thinking)
+    p = OpenAIProvider(api_key="k", model="chat-latest", thinking_enabled=thinking)
     with pytest.raises(error) as excinfo:
         await _drain(p)
     assert (type(excinfo.value) is ThinkingUnsupported) == thinking
     if thinking:
-        assert str(excinfo.value) == '"gpt-4.1" does not support extended thinking'
+        assert str(excinfo.value) == '"chat-latest" does not support extended thinking'
 
 
 @pytest.mark.asyncio
@@ -412,14 +412,20 @@ def test_provider_output_replays_round_whole():
     assert messages_anthropic_to_responses([assistant]) == output
 
 
-@pytest.mark.parametrize("enabled, effort, shown", [
-    (True, "high", "high"), (False, "high", ""), (True, "", ""),
+@pytest.mark.parametrize("enabled, effort, shown, sent", [
+    (True, "high", "high", "high"),
+    (False, "high", "", "none"),  # off has to be asked for
+    (True, "", "", ""),
 ])
 @pytest.mark.asyncio
-async def test_effort_in_force_matches_what_a_round_sends(monkeypatch, enabled, effort, shown):
+async def test_effort_in_force_matches_what_a_round_sends(
+    monkeypatch, enabled, effort, shown, sent,
+):
     cls = _install_stream(monkeypatch)
-    p = OpenAIProvider(api_key="k", model="m", thinking_enabled=enabled, thinking_effort=effort)
-    assert p.model == "m"
+    p = OpenAIProvider(
+        api_key="k", model="gpt-5.5", thinking_enabled=enabled, thinking_effort=effort,
+    )
+    assert p.model == "gpt-5.5"
     assert await p.effort_in_force() == shown
     await _drain(p)
-    assert (cls.last_body.get("reasoning") or {}).get("effort", "") == shown
+    assert (cls.last_body.get("reasoning") or {}).get("effort", "") == sent

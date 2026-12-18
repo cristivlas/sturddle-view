@@ -178,9 +178,9 @@ async def test_list_models_seeds_thinking_caps(install_fake_httpx):
     models = await p.list_models()
     assert models == ["claude-a", "claude-b", "claude-c", "claude-opus-4-8"]
     assert p.thinking_caps(models) == {
-        # "disabled" rejected -> always on; "" leads the efforts
+        # "disabled" rejected -> always on
         "claude-a": thinking_entry(
-            THINKING_ADAPTIVE, always_on=True, efforts=("", "low", "high", "max"),
+            THINKING_ADAPTIVE, always_on=True, efforts=("low", "high", "max"),
         ),
         "claude-b": thinking_entry(THINKING_EXTENDED),
         "claude-c": thinking_entry(THINKING_NONE),
@@ -337,7 +337,7 @@ class _StubProvider(LLMProvider):
         return ["m1", "m2"]
 
     def thinking_caps(self, models: list[str]) -> dict[str, dict]:
-        return {m: thinking_entry(THINKING_ADAPTIVE, efforts=("", "low")) for m in models}
+        return {m: thinking_entry(THINKING_ADAPTIVE, efforts=("low",)) for m in models}
 
 
 def test_models_endpoint_includes_thinking_map(tmp_path):

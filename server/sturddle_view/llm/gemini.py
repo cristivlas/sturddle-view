@@ -30,10 +30,9 @@ from .base import (
     LLMProvider,
     Message,
     ProviderChunk,
-    REASONING_EFFORTS,
     THINKING_NONE,
     ToolWireSpec,
-    reasoning_effort,
+    model_entry,
     thinking_entry,
     with_system_message,
 )
@@ -79,6 +78,32 @@ _THINKING_FIELD = "thinking"
 _THINKING_LEVEL_KEY = "thinking_level"
 _THINKING_BUDGET_KEY = "thinking_budget"
 _EFFORT_BUDGETS = {"low": 1024, "medium": 8192, "high": 24576}
+_LMH = ("low", "medium", "high")
+_MLMH = ("minimal", *_LMH)
+# effort levels per model, from google's thinking docs
+# (ai.google.dev/gemini-api/docs/thinking). a -latest alias gets the levels
+# every listed model of its kind takes (flash, flash-lite, pro); unlisted
+# models get no effort control.
+# TODO: maybe probe unlisted models' levels via the api (costs requests/tokens)
+_THINKING_LEVELS = {
+    "gemini-4-carbon": _LMH,
+    "gemini-4-neon": (*_LMH, "xhigh"),
+    "gemini-4-hydrogen": (*_LMH, "xhigh"),
+    "gemini-3.8-flash": _LMH,
+    "gemini-3.6-flash": _MLMH,
+    "gemini-3.5-flash-lite": _MLMH,
+    "gemini-3.1-pro-preview": _LMH,
+    "gemini-3.1-flash-lite": _MLMH,
+    "gemini-nano-banana-3": ("minimal", "medium", "high"),
+    "gemini-nano-banana-2.1": ("minimal", "medium", "high"),
+    "gemini-3.1-flash-lite-image": ("minimal", "high"),
+    "gemini-3-flash-preview": _MLMH,
+    "gemini-3-pro-preview": ("low", "high"),
+    "gemini-robotics-er-2-preview": _MLMH,
+    "gemini-2.5-flash": _LMH,
+    "gemini-2.5-pro": _LMH,
+    "gemini-2.5-flash-lite": _LMH,
+}
 _FIRST_LEVEL_VERSION = 3.0
 # Only 2.5 models turn thinking off ("none"); 2.5 Pro and 3+ can't.
 _OFF_VERSION = 2.5
@@ -88,7 +113,7 @@ _ON_EFFORT = "low"
 _ALWAYS_ON_PREFIX = "gemini-2.5-pro"
 _VERSION_RE = re.compile(r"^gemini-(\d+(?:\.\d+)?)-")
 # gemini-*-latest aliases track the newest family.
-_ALIAS_RE = re.compile(r"^gemini-.*-latest$")
+_ALIAS_RE = re.compile(r"^gemini-(.*)-latest$")
 # Requested thoughts stream inline in the content, wrapped in these.
 _THOUGHT_OPEN = "<thought>"
 _THOUGHT_CLOSE = "</thought>"
@@ -111,14 +136,29 @@ def _turns_off(model: str) -> bool:
     return _version(model) == _OFF_VERSION and not _always_thinks(model)
 
 
+def _kind(model: str) -> str | None:
+    """gemini-3-flash-preview -> flash; None for an unversioned id."""
+    m = _VERSION_RE.match(model)
+    return model[m.end():].removesuffix("-preview") if m else None
+
+
+def _levels(model: str) -> tuple[str, ...]:
+    """effort levels `model` takes; () when the docs don't list it."""
+    alias = _ALIAS_RE.match(model)
+    if alias:
+        sets = [v for k, v in _THINKING_LEVELS.items() if _kind(k) == alias.group(1)]
+        return tuple(lvl for lvl in sets[0] if all(lvl in v for v in sets)) if sets else ()
+    return model_entry(_THINKING_LEVELS, model) or ()
+
+
 def _effort_config(model: str, effort: str) -> dict:
     """thinking_config's effort part; empty for the model's default."""
-    v = _version(model)
-    if v is None or not effort:
+    if not effort:
         return {}
-    if v >= _FIRST_LEVEL_VERSION:
-        return {_THINKING_LEVEL_KEY: effort}
-    return {_THINKING_BUDGET_KEY: _EFFORT_BUDGETS[effort]}
+    v = _version(model)
+    if v is not None and v < _FIRST_LEVEL_VERSION:
+        return {_THINKING_BUDGET_KEY: _EFFORT_BUDGETS[effort]}
+    return {_THINKING_LEVEL_KEY: effort}
 
 
 def _held_prefix(buf: str, tag: str) -> int:
@@ -178,7 +218,7 @@ class GeminiProvider(LLMProvider):
         self._model = model
         self._base_url = base_url.rstrip("/")
         self._thinking_enabled = thinking_enabled
-        self._thinking_effort = reasoning_effort(thinking_effort)
+        self._thinking_effort = thinking_effort
         # Listed models reporting no thinking support (list_models).
         self._no_thinking: set[str] = set()
 
@@ -237,11 +277,11 @@ class GeminiProvider(LLMProvider):
 
     def _effort(self, thinks: bool) -> str:
         """The effort a call that `thinks` sends; "" for the model's default."""
-        if not thinks or _version(self._model) is None:
+        if not thinks:
             return ""
-        if not self._thinking_effort and _turns_off(self._model):
-            return _ON_EFFORT
-        return self._thinking_effort
+        if self._thinking_effort in _levels(self._model):
+            return self._thinking_effort
+        return _ON_EFFORT if _turns_off(self._model) else ""
 
     async def effort_in_force(self) -> str:
         return self._effort(self._thinking_enabled or _always_thinks(self._model))
@@ -249,11 +289,7 @@ class GeminiProvider(LLMProvider):
     def thinking_caps(self, models: list[str]) -> dict[str, dict]:
         return {
             m: thinking_entry(THINKING_NONE) if m in self._no_thinking
-            else thinking_entry(
-                always_on=_always_thinks(m),
-                # an unknown family: no effort to map
-                efforts=REASONING_EFFORTS if _version(m) is not None else (),
-            )
+            else thinking_entry(always_on=_always_thinks(m), efforts=_levels(m))
             for m in models
         }
 

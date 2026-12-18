@@ -50,21 +50,18 @@ def thinking_entry(
 ) -> dict:
     """One model's entry in LLMProvider.thinking_caps().
 
-    `always_on`: thinking can't be turned off. `efforts`: effort levels on
-    offer, the default first ("" = the model's own default); empty = no
-    effort control.
+    `always_on`: thinking can't be turned off. `efforts`: the levels the
+    model takes; the list on offer leads with "" (the model's own
+    default). Empty = no effort control.
     """
-    return {"mode": mode, "always_on": always_on, "efforts": list(efforts)}
+    return {"mode": mode, "always_on": always_on, "efforts": ["", *efforts] if efforts else []}
 
 
-# Reasoning effort levels OpenAI and Gemini both take; "" sends none, so
-# the model runs at its own default.
-REASONING_EFFORTS = ("", "low", "medium", "high")
-
-
-def reasoning_effort(effort: str) -> str:
-    """`effort` if it is one of REASONING_EFFORTS, else the model's default."""
-    return effort if effort in REASONING_EFFORTS else ""
+def model_entry(table: dict, model: str):
+    """`table`'s entry for `model`, or for the longest id it extends (a dated
+    "-2026-03-05" id); None when unlisted."""
+    keys = [k for k in table if model == k or model.startswith(k + "-")]
+    return table[max(keys, key=len)] if keys else None
 
 
 def with_system_message(system: str, messages: list[dict]) -> list[dict]:
