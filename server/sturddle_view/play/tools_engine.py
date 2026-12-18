@@ -1983,6 +1983,8 @@ _STRONGER_EXISTS_REASON = (
     "A stronger move exists: {san}. Play it out, then recommend the move "
     "you conclude is best."
 )
+# names the stronger move when the search has no best move to name
+_UNNAMED_STRONGER_MOVE = "one the search found"
 # Fallback notes on an accept (the turn is out of rounds).
 _REPLACED_NOTE = (
     "{orig} has no play-out that held; {san}, the best move you played out, "
@@ -3001,7 +3003,7 @@ def make_recommend_move_tool(
                 if play_out_record is not None:
                     play_out_record.grant_idea()
                 reason = _STRONGER_EXISTS_REASON.format(
-                    san=result_common.get(_ENGINE_BEST_KEY, "one the search found"),
+                    san=result_common.get(_ENGINE_BEST_KEY, _UNNAMED_STRONGER_MOVE),
                 )
                 return rejected(board, parsed, reason, **result_common)
             result_common[_WEAKER_THAN_BEST_KEY] = True

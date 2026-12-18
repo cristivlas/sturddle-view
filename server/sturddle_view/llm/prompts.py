@@ -93,6 +93,7 @@ _TURN_REQUESTS = {
 def turn_request(mode: str) -> str:
     return _TURN_REQUESTS[mode]
 
+
 # Swappable per provider (LLMProvider.prompt_swaps): strong models think
 # first; local ones lean on the tools instead.
 TIMELINESS_RULE = (
