@@ -185,7 +185,11 @@ via `parent_tool_use_id`); its prose/thinking are suppressed. Thinking is
 forced off for the verifier (the engine does the reasoning; thinking only
 adds latency x fan-out and risks Ollama `<think>` leaking into the verdict).
 A model that can't turn thinking off (Anthropic's always-on models, Gemini
-2.5 Pro and 3+) still thinks there, at the saved effort.
+2.5 Pro and 3+, OpenAI models without effort "none") still thinks there,
+at the saved effort. Off is asked for explicitly where the model thinks by
+default: `reasoning_effort: "none"` on Gemini 2.5 non-Pro, effort `none`
+on OpenAI models that take it, and low effort on Claude Opus 5, Sonnet 5
+and Haiku 5.5 (Anthropic advises against disabling thinking there).
 
 **Anti-hallucination.** Grounding is prompt-driven plus the tools the
 model can consult: `piece_at` settles a square, `report_line` replays a
@@ -599,14 +603,25 @@ minutes). Failed probes are not cached.
   `ai_thinking_budget_tokens`. `/settings/ai/models` reports each model's
   thinking controls (`mode`, `always_on`, `efforts`) and the Settings
   dialog offers only those. Effort "" (Default) sends no level: the
-  model's own default.
+  model's own default. Anthropic's levels come from the Models API;
+  Gemini's and OpenAI's from per-model tables copied from the vendors'
+  docs (their APIs don't report them). A model missing from a table gets
+  on/off only. A saved value the model can't take (thinking on for a
+  model without thinking, a level it doesn't offer) is overwritten when
+  the dialog shows the model, and ignored by the provider until then.
 - **Gemini thinking:** sent as `extra_body.google.thinking_config` with
   `include_thoughts` (it can't ride with `reasoning_effort`): a
   `thinking_level` on 3+ and `-latest` aliases, a `thinking_budget` on
-  2.x. Thoughts stream inline as `<thought>...</thought>` and are split
+  2.x. A `-latest` alias offers the levels every listed model of its kind
+  (flash, flash-lite, pro) takes; the API doesn't say what it points to. Thoughts stream inline as `<thought>...</thought>` and are split
   into thinking. Off sends `reasoning_effort: "none"` on 2.5 non-Pro;
   2.5 Pro and 3+ can't turn thinking off. 3.x thinks but returns no
   thought text over the compat surface.
+- **OpenAI thinking:** Responses API `reasoning` with a summary. Models
+  the table lists as non-reasoning (gpt-4.1, gpt-4o) get no thinking
+  control and no `reasoning` field. Effort `none` is never offered as a
+  level: off sends it, on models that take it; models without it are
+  always on.
 - All numeric tunables: named module constants, env-var override (SV_
   prefix), optional UI exposure
 

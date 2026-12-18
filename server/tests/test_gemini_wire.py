@@ -347,9 +347,10 @@ async def test_thinking_off(monkeypatch, model, sent):
     ("gemini-2.5-flash", "", {"thinking_budget": 1024}),  # may default to off: on needs a level
     ("gemini-2.5-pro", "", {}),  # nothing saved: the model's default
     ("gemini-2.5-flash", "medium", {"thinking_budget": 8192}),
+    ("gemini-2.5-flash", "minimal", {"thinking_budget": 1024}),  # a level it doesn't take: still on
     ("gemini-3-flash-preview", "high", {"thinking_level": "high"}),
     ("gemini-3-flash-preview", "xhigh", {}),  # not offered: the model's default
-    ("gemini-flash-lite-latest", "high", {"thinking_level": "high"}),  # alias: newest family
+    ("gemini-flash-lite-latest", "high", {"thinking_level": "high"}),  # alias: levels its kind shares
     ("gemma-3", "high", {}),  # unknown family: the model's default
 ])
 @pytest.mark.asyncio

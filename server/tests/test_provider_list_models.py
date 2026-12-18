@@ -343,16 +343,17 @@ def test_endpoint_returns_5xx_for_gemini_without_key(tmp_path):
 
 def test_endpoint_returns_models_for_openai(tmp_path, monkeypatch):
     from sturddle_view.llm import openai as openai_mod
-    body = {"data": [{"id": "gpt-5"}, {"id": "text-embedding-3-small"}]}
+    body = {"data": [{"id": "gpt-5.5"}, {"id": "text-embedding-3-small"}]}
     _install_fake_httpx(monkeypatch, openai_mod, _FakeResponse(200, body))
 
     with _client_for_provider(tmp_path, provider="openai", api_key="k") as c:
         r = c.get("/settings/ai/models")
         assert r.status_code == 200, r.text
-        assert r.json()["models"] == ["gpt-5"]
-        assert r.json()["thinking"] == {
-            "gpt-5": {"mode": "toggle", "always_on": False, "efforts": ["", "low", "medium", "high"]},
-        }
+        assert r.json()["models"] == ["gpt-5.5"]
+        assert r.json()["thinking"] == {"gpt-5.5": {
+            "mode": "toggle", "always_on": False,
+            "efforts": ["", "low", "medium", "high", "xhigh"],
+        }}
 
 
 def test_put_settings_does_not_evict_ollama_models(tmp_path, monkeypatch):

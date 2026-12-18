@@ -92,6 +92,11 @@ _ADAPTIVE_THINKING_MIN_MINOR = 6
 # Off sends no thinking field -- the model's default.
 # output_config.effort levels, as capabilities.effort names them.
 _EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+# models that think with the thinking field left out, from anthropic's
+# docs. turning it off risks tool calls written as text, so off gets low
+# effort instead, as the docs advise
+_THINKS_BY_DEFAULT = frozenset({"claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5"})
+_OFF_EFFORT = "low"
 
 
 @dataclass(frozen=True, slots=True)
@@ -369,16 +374,22 @@ class AnthropicProvider(LLMProvider):
         thinking off does whatever the setting (verifier included)."""
         return caps.can_disable is False or (thinking is not False and self._thinking_enabled)
 
+    def _off_effort(self) -> str:
+        return _OFF_EFFORT if self._model in _THINKS_BY_DEFAULT else ""
+
     def _effort(self, caps: _ThinkingCaps, thinking: bool | None) -> str:
         """The effort a call sends; "" for none."""
-        wanted = self._thinks(caps, thinking) and self._thinking_effort in caps.efforts
-        return self._thinking_effort if wanted else ""
+        if not self._thinks(caps, thinking):
+            return self._off_effort()
+        return self._thinking_effort if self._thinking_effort in caps.efforts else ""
 
     async def effort_in_force(self) -> str:
-        # off with no effort saved has nothing to send (and nothing to look
-        # up); no key: the round fails before sending anything
-        if not self._api_key or not (self._thinking_enabled or self._thinking_effort):
+        # no key: the round fails before sending anything
+        if not self._api_key:
             return ""
+        # off with no effort saved: nothing to look up
+        if not (self._thinking_enabled or self._thinking_effort):
+            return self._off_effort()
         return self._effort(await self._resolve_thinking_caps(), None)
 
     def _thinking_param(self, mode: str) -> dict | None:
@@ -422,8 +433,7 @@ class AnthropicProvider(LLMProvider):
             out[m] = thinking_entry(
                 caps.mode,
                 always_on=caps.can_disable is False,
-                # "" first: the model's own default level
-                efforts=("", *caps.efforts) if caps.efforts else (),
+                efforts=caps.efforts,
             )
         return out
 
@@ -459,7 +469,8 @@ class AnthropicProvider(LLMProvider):
             # The coordinator's nudge covers a tool-free reply.
             body["tools"] = tools
         # `thinking=False` forces it off for this call (verifier sub-runs).
-        # Off with no effort saved has nothing to send, whatever the model.
+        # Off sends no thinking field; a model that thinks by default gets
+        # low effort (_THINKS_BY_DEFAULT).
         # max_tokens caps thinking and the answer together; a model that can
         # think adaptively may do so with the setting off (always-on,
         # default-on), so the lift doesn't wait on the setting. Off: no
@@ -485,9 +496,8 @@ class AnthropicProvider(LLMProvider):
                 # cap so visible output isn't squeezed by reasoning.
                 if _BUDGET_TOKENS_KEY in param:
                     body["max_tokens"] = _MAX_TOKENS + self._thinking_budget_tokens
-            effort = self._effort(caps, thinking)
-            if effort:
-                body["output_config"] = {"effort": effort}
+        if effort := self._effort(caps, thinking):
+            body["output_config"] = {"effort": effort}
         passback = (body.get("thinking") or {}).get("type") == "adaptive"
         headers = self._headers()
         if passback:

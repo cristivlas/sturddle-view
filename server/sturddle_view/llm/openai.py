@@ -33,9 +33,9 @@ from .base import (
     LLMProvider,
     Message,
     ProviderChunk,
-    REASONING_EFFORTS,
+    THINKING_NONE,
     ToolWireSpec,
-    reasoning_effort,
+    model_entry,
     thinking_entry,
 )
 from .openai_compat import (
@@ -56,11 +56,44 @@ _NON_CHAT_MARKERS = (
     "embedding", "instruct", "deep-research",
 )
 
-# Reasoning efforts on offer, the model's default first. Values are
-# model-dependent and /models says nothing about them; these are the
-# common ground of the documented models. Summaries feed the Thinking block.
-# Off sends no reasoning field -- the model's default, since some models
-# can't turn reasoning off at all.
+# effort levels per model, from each model's page on developers.openai.com
+# (/models says nothing about them). () = no reasoning; unlisted models get
+# on/off only. a model with none turns reasoning off with it; one without
+# always reasons.
+_LMH = ("low", "medium", "high")
+_TO_XHIGH = (*_LMH, "xhigh")
+_TO_MAX = (*_TO_XHIGH, "max")
+_PRO = ("medium", "high", "xhigh")
+_OFF = "none"
+_REASONING_LEVELS = {
+    "gpt-6.3-astra": _TO_MAX,
+    "gpt-6.2-sol": _TO_MAX,
+    "gpt-6.1-terra": (_OFF, *_TO_MAX),
+    "gpt-6.1-sol": _TO_MAX,
+    "gpt-6-sol": (_OFF, *_TO_MAX),
+    "gpt-6-luna": (_OFF, *_TO_MAX),
+    "gpt-6-astra": _TO_MAX,
+    "gpt-5.6-sol": (_OFF, *_TO_MAX),
+    "gpt-5.6-terra": (_OFF, *_TO_MAX),
+    "gpt-5.6-luna": (_OFF, *_TO_MAX),
+    "gpt-5.5": (_OFF, *_TO_XHIGH),
+    "gpt-5.5-pro": _PRO,
+    "gpt-5.4": (_OFF, *_TO_XHIGH),
+    "gpt-5.4-pro": _PRO,
+    "gpt-5.4-mini": (_OFF, *_TO_XHIGH),
+    "gpt-5.4-nano": (_OFF, *_TO_XHIGH),
+    "gpt-5.3-codex": _TO_XHIGH,
+    "gpt-5.2": (_OFF, *_TO_XHIGH),
+    "gpt-5.2-pro": _PRO,
+    "gpt-5.1": (_OFF, *_LMH),
+    "gpt-oss-120b": _LMH,
+    "gpt-oss-20b": _LMH,
+    "gpt-4.1": (),
+    "gpt-4.1-mini": (),
+    "gpt-4o": (),
+    "gpt-4o-mini": (),
+}
+# summaries feed the Thinking block
 _REASONING_SUMMARY = "auto"
 
 _ITEM_FUNCTION_CALL = "function_call"
@@ -73,6 +106,20 @@ _EVT_ITEM_DONE = "response.output_item.done"
 _EVT_COMPLETED = "response.completed"
 _EVT_INCOMPLETE = "response.incomplete"
 _EVT_FAILED = ("response.failed", "error")
+
+
+def _levels(model: str) -> tuple[str, ...] | None:
+    return model_entry(_REASONING_LEVELS, model)
+
+
+def _always_reasons(model: str) -> bool:
+    levels = _levels(model)
+    return bool(levels) and _OFF not in levels
+
+
+def _efforts(model: str) -> tuple[str, ...]:
+    """levels on offer; off is the toggle's job."""
+    return tuple(lvl for lvl in _levels(model) or () if lvl != _OFF)
 
 
 def _is_chat_model(model_id: str) -> bool:
@@ -165,7 +212,7 @@ class OpenAIProvider(LLMProvider):
         self._model = model
         self._base_url = base_url.rstrip("/")
         self._thinking_enabled = thinking_enabled
-        self._thinking_effort = reasoning_effort(thinking_effort)
+        self._thinking_effort = thinking_effort
 
     def _auth_headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}", **JSON_HEADERS}
@@ -189,13 +236,24 @@ class OpenAIProvider(LLMProvider):
         ids = (m.get("id") for m in body.get("data") or [] if isinstance(m, dict))
         return sorted({i for i in ids if isinstance(i, str) and _is_chat_model(i)})
 
+    def _effort(self) -> str:
+        """the saved effort if the model takes it; else "" (its default)."""
+        return self._thinking_effort if self._thinking_effort in _efforts(self._model) else ""
+
+    def _thinks(self) -> bool:
+        return self._thinking_enabled or _always_reasons(self._model)
+
     async def effort_in_force(self) -> str:
-        return self._thinking_effort if self._thinking_enabled else ""
+        return self._effort() if self._thinks() else ""
 
     def thinking_caps(self, models: list[str]) -> dict[str, dict]:
-        # No capability metadata: every model gets the toggle, and one that
-        # can't reason refuses the request (ThinkingUnsupported).
-        return {m: thinking_entry(efforts=REASONING_EFFORTS) for m in models}
+        # an unlisted model gets the toggle, and refuses the request if it
+        # can't reason (ThinkingUnsupported)
+        return {
+            m: thinking_entry(THINKING_NONE) if _levels(m) == ()
+            else thinking_entry(always_on=_always_reasons(m), efforts=_efforts(m))
+            for m in models
+        }
 
     def stream(
         self,
@@ -226,11 +284,17 @@ class OpenAIProvider(LLMProvider):
                 # nudged narrator round). See LLMProvider.stream().
                 body["tool_choice"] = "required"
         # `thinking=False` forces it off for this call (verifier sub-runs);
-        # otherwise honor the provider default.
-        if thinking is not False and self._thinking_enabled:
+        # off has to be asked for, else the model reasons at its default
+        levels = _levels(self._model)
+        if levels != () and thinking is not False and self._thinks():
             body["reasoning"] = {"summary": _REASONING_SUMMARY}
-            if self._thinking_effort:
-                body["reasoning"]["effort"] = self._thinking_effort
+            if effort := self._effort():
+                body["reasoning"]["effort"] = effort
+        elif levels and _OFF in levels:
+            body["reasoning"] = {"effort": _OFF}
+        elif effort := self._effort():
+            # always on: the verifier keeps the saved effort
+            body["reasoning"] = {"effort": effort}
 
         return self._stream_round(body, transcript, round_index)
 
@@ -244,6 +308,9 @@ class OpenAIProvider(LLMProvider):
         # Terminal event seen; None after the loop means the stream was cut.
         terminal: str | None = None
         incomplete_reason = ""
+        # only a request that asked for reasoning can be refused for it;
+        # one turning it off isn't
+        asks_reasoning = "summary" in body.get("reasoning", {})
         events = iter_sse_json(
             self,
             url=f"{self._base_url}/responses",
@@ -252,8 +319,7 @@ class OpenAIProvider(LLMProvider):
             error_label=PROVIDER_OPENAI,
             transcript=transcript,
             round_index=round_index,
-            # Only a request that asked for reasoning can be refused for it.
-            on_http_error=self._raise_if_thinking_unsupported if "reasoning" in body else None,
+            on_http_error=self._raise_if_thinking_unsupported if asks_reasoning else None,
         )
         async with aclosing(events):
             async for evt in events:
