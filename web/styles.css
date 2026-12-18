@@ -2502,6 +2502,8 @@ body .side-popover.popover-floating {
 .cm-chessboard.black-and-white .arrow-secondary { filter: url(#sb-arrow-edge-bw); }
 .cm-chessboard.sturddle-staunty .arrow-secondary { filter: url(#sb-arrow-edge-staunty); }
 .cm-chessboard.black-and-white .arrow-secondary .arrow-line { opacity: 0.55; }
+/* drop awaiting the stop-analysis confirm (play.js); badges live in .arrows too */
+.arrows-hidden .cm-chessboard .arrows { display: none; }
 /* MultiPV line number on its arrow (numbered-arrows.js). */
 .cm-chessboard .arrow-badge { pointer-events: none; }
 .cm-chessboard .arrow-badge circle { fill: #111; }

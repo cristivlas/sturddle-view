@@ -1346,6 +1346,7 @@ function hideStatusBadges(state) {
 // server to republish, snapping the piece back to where it came from.
 async function abortHeldDrop(view, snapBack) {
   view.releaseBoard();
+  view.setArrowsHidden(false);
   await snapBack();
 }
 
@@ -2546,6 +2547,8 @@ export const playPerspective = {
           view.holdBoard();
           held = true;
           if (!aiAnalysisDone(state)) {
+            // back on abort; dropped on OK, so the stale ones can't return
+            view.setArrowsHidden(true);
             const ok = await confirm({
               message: MSG.CONFIRM_MOVE_STOP_ANALYSIS,
               okLabel: MSG.PLAY_MOVE,
@@ -2555,6 +2558,7 @@ export const playPerspective = {
               await abortHeldDrop(view, snapBack);
               return;
             }
+            view.clearArrows();
           }
           if (!await stopAnalysisFromUi(state)) {
             await abortHeldDrop(view, snapBack);
@@ -2584,6 +2588,7 @@ export const playPerspective = {
           // have been swallowed by the hold, so force the snap-back.
           if (held) view.releaseBoard({ snap: true });
         }
+        view.setArrowsHidden(false);
       },
       // Click on a move in the list (view mode only).
       onMoveJump: (plyIndex) => viewJumpToPly(state, plyIndex),

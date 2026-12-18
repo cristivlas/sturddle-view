@@ -25,6 +25,8 @@ import { EVAL_GAUGE_HTML, setEvalGauge, setEvalGaugeFlipped } from "./eval-gauge
 import { loadRaw, saveRaw } from "./storage.js";
 import { attachFrostMenu } from "./frost.js";
 
+const ARROWS_HIDDEN_CLASS = "arrows-hidden";
+
 const INITIAL_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 // The `analyze` tool's alias for the initial position (a preview's FEN).
 const STARTPOS_ALIAS = "startpos";
@@ -1281,6 +1283,8 @@ function buildViewApi(ctx) {
       }
     },
     clearArrows() { clearArrows(ctx); },
+    // hide without clearing: updates keep landing, shown again on unhide
+    setArrowsHidden(hidden) { ctx.boardEl.classList.toggle(ARROWS_HIDDEN_CLASS, hidden); },
     // Both handed out as bare function references (setPvLineBoard), so they
     // close over ctx via canPlayLineNow rather than using `this`.
     canPlayLine() { return canPlayLineNow(ctx); },
