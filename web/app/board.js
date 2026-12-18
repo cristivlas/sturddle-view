@@ -190,7 +190,45 @@ async function _installLocalSprite(board, piecesFile) {
   board.view.redrawPieces();
 }
 
+// AI-pick arrow edges, one filter each (styles.css refers to them as
+// url(#sb-arrow-edge-<key>)). ring outside the shape only, so a translucent
+// line keeps its color. lineOpacity must match the board's .arrow-secondary
+// line opacity in styles.css.
+const ARROW_EDGES = {
+  bw:      { color: "#0b2433", lineOpacity: 0.55 },
+  staunty: { color: "#00302b", lineOpacity: 0.85 },
+  wine:    { color: "#4a0a20", lineOpacity: 0.85 },
+};
+const ARROW_EDGES_ID = "sb-arrow-edges";
+
+function ensureArrowEdgeFilters() {
+  if (document.getElementById(ARROW_EDGES_ID)) return;
+  const svg = Svg.addElement(document.body, "svg", {
+    id: ARROW_EDGES_ID, width: 0, height: 0, "aria-hidden": "true", style: "position:absolute",
+  });
+  for (const [key, { color, lineOpacity }] of Object.entries(ARROW_EDGES)) {
+    // whole board as the region: a rank/file arrow's bbox has zero width or height
+    const f = Svg.addElement(svg, "filter", {
+      id: `sb-arrow-edge-${key}`, filterUnits: "userSpaceOnUse", x: 0, y: 0, width: "100%", height: "100%",
+    });
+    // opaque-ize alpha (antialiased edges stay soft; a hair over 1/opacity so
+    // 8-bit rounding still clamps the inside), grow it by blur + boost
+    const shape = Svg.addElement(f, "feComponentTransfer", { in: "SourceAlpha", result: "shape" });
+    Svg.addElement(shape, "feFuncA", { type: "linear", slope: 1.05 / lineOpacity });
+    Svg.addElement(f, "feGaussianBlur", { in: "shape", stdDeviation: "1.8" });
+    const grown = Svg.addElement(f, "feComponentTransfer", { result: "grown" });
+    Svg.addElement(grown, "feFuncA", { type: "linear", slope: "3" });
+    Svg.addElement(f, "feComposite", { in: "grown", in2: "shape", operator: "out", result: "ring" });
+    Svg.addElement(f, "feFlood", { "flood-color": color });
+    Svg.addElement(f, "feComposite", { in2: "ring", operator: "in", result: "edge" });
+    const merge = Svg.addElement(f, "feMerge");
+    Svg.addElement(merge, "feMergeNode", { in: "edge" });
+    Svg.addElement(merge, "feMergeNode", { in: "SourceGraphic" });
+  }
+}
+
 export function mountBoard({ element, onMove, styleId }) {
+  ensureArrowEdgeFilters();
   const styleKey = resolveBoardStyleId(styleId);
   const s = BOARD_STYLES[styleKey];
   element.setAttribute(BOARD_STYLE_ATTR, styleKey);

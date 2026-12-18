@@ -25,6 +25,8 @@ import { EVAL_GAUGE_HTML, setEvalGauge, setEvalGaugeFlipped } from "./eval-gauge
 import { loadRaw, saveRaw } from "./storage.js";
 import { attachFrostMenu } from "./frost.js";
 
+const ARROWS_HIDDEN_CLASS = "arrows-hidden";
+
 const INITIAL_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 // The `analyze` tool's alias for the initial position (a preview's FEN).
 const STARTPOS_ALIAS = "startpos";
@@ -796,6 +798,7 @@ function applyBoardUpdate(ctx, evt) {
     ctx.resolveReady();
   }
   setFen(ctx, evt.payload.fen);
+  ctx.currentLastMove = evt.payload.last_move;
   if (!ctx.editing) clearArrows(ctx);
   if (ctx.showMoves && ctx.moveListEl) {
     // View mode highlights the cursor's ply (cursor-1 = last played move;
@@ -1272,7 +1275,7 @@ function buildViewApi(ctx) {
       ctx.holdPending = null;
       ctx.holdBaseFen = null;
       if (snap) {
-        ctx.board.setPosition(ctx.currentFen, null, false);
+        ctx.board.setPosition(ctx.currentFen, ctx.currentLastMove, false);
       } else if (pending && pending.fen !== baseFen) {
         // A real position change landed while held (the move's own
         // update raced the release); apply it. Stale same-FEN echoes
@@ -1281,6 +1284,8 @@ function buildViewApi(ctx) {
       }
     },
     clearArrows() { clearArrows(ctx); },
+    // hide without clearing: updates keep landing, shown again on unhide
+    setArrowsHidden(hidden) { ctx.boardEl.classList.toggle(ARROWS_HIDDEN_CLASS, hidden); },
     // Both handed out as bare function references (setPvLineBoard), so they
     // close over ctx via canPlayLineNow rather than using `this`.
     canPlayLine() { return canPlayLineNow(ctx); },
@@ -1314,6 +1319,7 @@ function buildViewApi(ctx) {
       setOpening(ctx, null);
       setTablebase(ctx, null);
       setFen(ctx, INITIAL_FEN);
+      ctx.currentLastMove = null;
     },
     enterEditMode(onPositionChange, seed) {
       ctx.board.enterEditMode(onPositionChange, seed);
@@ -1404,6 +1410,7 @@ export function mountGameView(container, opts = {}) {
     ready, resolveReady,
 
     currentFen: INITIAL_FEN,
+    currentLastMove: null,
     humanWhite: true,
     gameId: null,
     engineName: "Engine",

@@ -2539,50 +2539,58 @@ export const playPerspective = {
         // the pre-move FEN, which would snap the dropped piece back before the
         // move's own update re-animates it (visible stutter). Release BEFORE
         // snapBack so the sync echo still lands via the normal path.
-        let held = false;
-        // Snap the optimistically-moved piece back on any bail-out.
-        const snapBack = () => ctx.api("POST", "/game/sync", {}).catch(() => {});
-        if (state.analyzing) {
-          view.holdBoard();
-          held = true;
-          if (!aiAnalysisDone(state)) {
+        try {
+          let held = false;
+          // Snap the optimistically-moved piece back on any bail-out.
+          const snapBack = () => ctx.api("POST", "/game/sync", {}).catch(() => {});
+          if (state.analyzing) {
+            view.holdBoard();
+            held = true;
+            if (!aiAnalysisDone(state)) {
+              // back when this handler ends; dropped on OK, so the stale ones can't return
+              view.setArrowsHidden(true);
+              const ok = await confirm({
+                message: MSG.CONFIRM_MOVE_STOP_ANALYSIS,
+                okLabel: MSG.PLAY_MOVE,
+                cancelLabel: MSG.KEEP_ANALYZING,
+              });
+              if (!ok) {
+                // local snap: a sync echo would clear the arrows kept for this
+                view.releaseBoard({ snap: true });
+                return;
+              }
+              view.clearArrows();
+            }
+            if (!await stopAnalysisFromUi(state)) {
+              await abortHeldDrop(view, snapBack);
+              return;
+            }
+            if (!await resumeForDrop(ctx, view, snapBack)) return;
+          } else if (state.paused) {
+            view.holdBoard();
+            held = true;
             const ok = await confirm({
-              message: MSG.CONFIRM_MOVE_STOP_ANALYSIS,
-              okLabel: MSG.PLAY_MOVE,
-              cancelLabel: MSG.KEEP_ANALYZING,
+              message: MSG.CONFIRM_MOVE_RESUME,
+              okLabel: MSG.RESUME_AND_PLAY,
+              cancelLabel: MSG.STAY_PAUSED,
             });
             if (!ok) {
               await abortHeldDrop(view, snapBack);
               return;
             }
+            if (!await resumeForDrop(ctx, view, snapBack)) return;
           }
-          if (!await stopAnalysisFromUi(state)) {
-            await abortHeldDrop(view, snapBack);
-            return;
+          try {
+            await ctx.api("POST", "/game/move", { uci });
+            if (held) view.releaseBoard();
+          } catch (e) {
+            reportError(ctx, MSG.MOVE_REJECTED, e);
+            // Rejection while held: the server's same-FEN rebroadcast may
+            // have been swallowed by the hold, so force the snap-back.
+            if (held) view.releaseBoard({ snap: true });
           }
-          if (!await resumeForDrop(ctx, view, snapBack)) return;
-        } else if (state.paused) {
-          view.holdBoard();
-          held = true;
-          const ok = await confirm({
-            message: MSG.CONFIRM_MOVE_RESUME,
-            okLabel: MSG.RESUME_AND_PLAY,
-            cancelLabel: MSG.STAY_PAUSED,
-          });
-          if (!ok) {
-            await abortHeldDrop(view, snapBack);
-            return;
-          }
-          if (!await resumeForDrop(ctx, view, snapBack)) return;
-        }
-        try {
-          await ctx.api("POST", "/game/move", { uci });
-          if (held) view.releaseBoard();
-        } catch (e) {
-          reportError(ctx, MSG.MOVE_REJECTED, e);
-          // Rejection while held: the server's same-FEN rebroadcast may
-          // have been swallowed by the hold, so force the snap-back.
-          if (held) view.releaseBoard({ snap: true });
+        } finally {
+          view.setArrowsHidden(false);
         }
       },
       // Click on a move in the list (view mode only).
