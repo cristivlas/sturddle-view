@@ -360,9 +360,21 @@ export function mountBoard({ element, onMove, styleId }) {
       board.removeArrows(type);
     }
     if (!fromUci || !toUci) return;
-    if (typeof board.addArrow === "function") {
-      board.addArrow(type, fromUci, toUci);
+    addArrow(type, fromUci, toUci);
+  }
+
+  const isAiType = (type) => type === ARROW_TYPE.secondary || type === ARROW_TYPE.info;
+  const isEngineType = (type) => type === ARROW_TYPE.default || [...rankArrowTypes.values()].includes(type);
+
+  // an engine arrow under an AI arrow (pick or alternative) of the same move
+  // would stack two translucent lines into an opaque one: the AI one wins
+  function addArrow(type, from, to) {
+    if (typeof board.addArrow !== "function") return;
+    for (const other of board.getArrows(undefined, from, to)) {
+      if (isEngineType(type) && isAiType(other.type)) return;
+      if (isAiType(type) && isEngineType(other.type)) board.removeArrows(other.type, from, to);
     }
+    board.addArrow(type, from, to);
   }
 
   // Two arrow types share one visual style (default) but differ by class
@@ -399,10 +411,9 @@ export function mountBoard({ element, onMove, styleId }) {
     if (typeof board.removeArrows === "function") {
       board.removeArrows(ARROW_TYPE.info);
     }
-    if (typeof board.addArrow !== "function") return;
     for (const u of ucis || []) {
       const squares = uciSquares(u);
-      if (squares) board.addArrow(ARROW_TYPE.info, ...squares);
+      if (squares) addArrow(ARROW_TYPE.info, ...squares);
     }
   }
 
@@ -537,7 +548,7 @@ export function mountBoard({ element, onMove, styleId }) {
     setPositionAnimated: setPlacement,
     markMove,
     getArrows: () => (typeof board.getArrows === "function" ? board.getArrows() : []),
-    addArrow: (type, from, to) => { if (typeof board.addArrow === "function") board.addArrow(type, from, to); },
+    addArrow,
     clearArrows: () => { if (typeof board.removeArrows === "function") board.removeArrows(); },
     enableInputRaw: rawEnableInput,
     isInputEnabledRaw: () => inputEnabled,
