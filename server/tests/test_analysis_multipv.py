@@ -1,6 +1,7 @@
 """Engine-only analysis requests MultiPV lines (SV_ANALYSIS_MULTIPV, capped
 by the engine's MultiPV max; single-line when the engine has no MultiPV),
-and the /game/sync replay cache keeps one payload per line, best first."""
+and the /game/sync replay cache keeps one merged payload per (depth, rank)
+row of the live search, in last-update order."""
 from __future__ import annotations
 
 import chess
@@ -9,7 +10,7 @@ import pytest
 
 from sturddle_view.config import _DEFAULT_ANALYSIS_MULTIPV, Settings
 from sturddle_view.engines import UCI_OPT_MULTIPV
-from sturddle_view.events import EVT_ENGINE_INFO, EventBus
+from sturddle_view.events import EVT_BOARD_UPDATE, EVT_ENGINE_INFO, Event, EventBus
 from sturddle_view.play.human_vs_engine import HumanVsEngine
 from sturddle_view.play.mode import Mode
 
@@ -29,6 +30,12 @@ def _info(rank: int, depth: int, move: str) -> chess.engine.InfoDict:
         "score": chess.engine.PovScore(chess.engine.Cp(rank), chess.WHITE),
         "pv": [chess.Move.from_uci(move)],
     }
+
+
+def _replayed(published) -> list[tuple]:
+    return [(ev.payload["depth"], ev.payload["multipv"], ev.payload["pv_uci"][0],
+             ev.payload.get("nodes"))
+            for ev in published if ev.kind == EVT_ENGINE_INFO]
 
 
 class _FakeAnalysis:
@@ -64,7 +71,7 @@ class _FakeEngine:
         self.infos = infos
         self.multipv = "unset"
 
-    async def analysis(self, board, multipv=None):
+    async def analysis(self, board, multipv=None, **_kw):
         self.multipv = multipv
         return _FakeAnalysis(self.infos)
 
@@ -79,8 +86,11 @@ def _hve(monkeypatch, engine, *, analysis_multipv=None) -> tuple[HumanVsEngine, 
     h._mode = Mode.ANALYZING
     published: list = []
 
+    publish = h._bus.publish
+
     async def _cap(ev):
         published.append(ev)
+        await publish(ev)
     h._bus.publish = _cap
 
     async def _cleanup():
@@ -107,14 +117,39 @@ async def test_run_analysis_requests_capped_multipv(monkeypatch, options, settin
     assert engine.multipv == want
 
 
-async def test_replay_cache_keeps_latest_payload_per_line_best_first(monkeypatch):
-    infos = [_info(1, 1, "e2e4"), _info(2, 1, "d2d4"), _info(1, 2, "g1f3"), _info(2, 2, "c2c4")]
+async def test_replay_cache_keeps_merged_rows_in_update_order(monkeypatch):
+    # Rank 2 trails a depth; a pv-less update keeps the row's pv and moves
+    # it last, so the replay ends on each rank's latest info (the arrow's).
+    infos = [_info(1, 1, "e2e4"), _info(1, 2, "d2d4"), _info(2, 1, "g1f3"),
+             {"multipv": 1, "depth": 2, "nodes": 500}]
     engine = _FakeEngine({UCI_OPT_MULTIPV: _multipv_option(ENGINE_MAX_LINES)}, infos)
     h, published = _hve(monkeypatch, engine)
     await h._run_analysis(GAME_ID, chess.Board())
 
     published.clear()
-    await h._republish_last_analysis_info()
-    replay = [(ev.payload["multipv"], ev.payload["pv_uci"][0])
-              for ev in published if ev.kind == EVT_ENGINE_INFO]
-    assert replay == [(1, "g1f3"), (2, "c2c4")]
+    await h.republish_search_info(full=True)
+    assert _replayed(published) == [
+        (1, 1, "e2e4", None), (1, 2, "g1f3", None), (2, 1, "d2d4", 500),
+    ]
+
+
+async def test_rows_outlive_the_search_until_the_next_one(monkeypatch):
+    # A think's rows, and an AI tool's published straight to the bus, stay
+    # (as the client's table does) until a new depth-1 best line; other
+    # games' don't.
+    h, published = _hve(monkeypatch, None)
+    engine = _FakeEngine({}, [_info(1, 1, "e2e4")])
+    await h._search_round(engine, chess.Board(), chess.engine.Limit(depth=1), GAME_ID, options={})
+    await h._bus.publish(Event(kind=EVT_ENGINE_INFO, game_id=GAME_ID, payload={
+        "depth": 2, "multipv": 1, "pv_uci": ["d2d4"]}))
+
+    async def _replay():
+        published.clear()
+        await h.republish_search_info(full=True)
+        return _replayed(published)
+    assert await _replay() == [(1, 1, "e2e4", None), (2, 1, "d2d4", None)]
+    await h._bus.publish(Event(kind=EVT_BOARD_UPDATE, game_id="g2", payload={}))
+    assert await _replay() == []
+    await h._bus.publish(Event(kind=EVT_ENGINE_INFO, game_id=GAME_ID, payload={
+        "depth": 1, "multipv": 1, "pv_uci": ["c2c4"]}))
+    assert await _replay() == [(1, 1, "c2c4", None)]

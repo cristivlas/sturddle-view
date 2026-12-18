@@ -94,6 +94,9 @@ let _difficultyToastUp = false;
 // mount), so a per-mount field would lose the handle and orphan the toast.
 let _dismissAiErrorToast = null;
 
+// The server re-emits board and clock; `lines` adds all Search Lines rows.
+const syncGame = (ctx, lines = false) => ctx.api("POST", "/game/sync", { lines }).catch(() => {});
+
 // Details popup body for the difficulty-unavailable toast: prose with
 // the UCI terms as code chips and "choose an engine" deep-linking to
 // Settings > Engines (resolving the popup first -- one modal at a time).
@@ -1683,7 +1686,7 @@ async function onImportImpl(state) {
       land_at_end: result.atEnd || undefined,
     });
     state.view.setGameId(r.game_id);
-    state.ctx.api("POST", "/game/sync", {}).catch(() => {});
+    syncGame(state.ctx);
   } catch (e) {
     state.importAtEnd = false;
     if (apiErrorObject(e)?.error === ERR_IN_PROGRESS) {
@@ -2126,7 +2129,7 @@ function handleBusEvent(state, ai, aiCtx, evt) {
       // Engine produced an info chunk -- search is delivering. Drop
       // the "engine searching" hint back to "waiting" so the user
       // knows the agent will narrate next.
-      if (isAiOpen() && aiTurnInFlight(state)) setAiStatus(AI_STATE.WAITING);
+      if (!evt.payload.table_only && isAiOpen() && aiTurnInFlight(state)) setAiStatus(AI_STATE.WAITING);
       break;
     }
     case KIND.BOARD_UPDATE: {
@@ -2542,7 +2545,7 @@ export const playPerspective = {
         try {
           let held = false;
           // Snap the optimistically-moved piece back on any bail-out.
-          const snapBack = () => ctx.api("POST", "/game/sync", {}).catch(() => {});
+          const snapBack = () => syncGame(ctx);
           if (state.analyzing) {
             view.holdBoard();
             held = true;
@@ -2806,10 +2809,11 @@ export const playPerspective = {
     restoreDebugWindows(ctx.events);
     const unwireUciLabel = uciLogBtn ? wireShowHideLabel(uciLogBtn, UCI_LOG_TITLE, isUciLogOpen) : null;
     const unwirePvLabel = pvTableBtn ? wireShowHideLabel(pvTableBtn, PV_TABLE_TITLE, isPvTableOpen) : null;
-    // After restoreDebugWindows: sync makes the server re-emit board state and
-    // the last engine_info, and only a panel that already exists can catch it.
-    // Reload would otherwise leave Search Lines blank until the next info line.
-    ctx.api("POST", "/game/sync", {}).catch(() => {});
+    // After restoreDebugWindows, so Search Lines exists to take the rows; again
+    // on connect, since a sync before the socket subscribed reached no one.
+    const onConnection = (e) => { if (e.detail.connected) syncGame(ctx, true); };
+    window.addEventListener(APP_EVT.CONNECTION, onConnection);
+    syncGame(ctx, true);
     takebackBtn.addEventListener("click", onTakeback);
     switchSidesBtn.addEventListener("click", onSwitchSides);
     pauseBtn.addEventListener("click", onPause);
@@ -2956,6 +2960,7 @@ export const playPerspective = {
         window.removeEventListener(APP_EVT.LAYOUT_CHANGED, onLayoutChanged);
         window.removeEventListener(APP_EVT.ENGINES_CHANGED, onEnginesChanged);
         window.removeEventListener(APP_EVT.RECENTS_CHANGED, onRecentsChanged);
+        window.removeEventListener(APP_EVT.CONNECTION, onConnection);
         window.removeEventListener("resize", onCommentsResize);
         window.removeEventListener(EVENT_KEYDOWN, onKeydown);
         newGameBtn.removeEventListener("click", onNewGame);

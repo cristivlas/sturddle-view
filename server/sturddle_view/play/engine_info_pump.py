@@ -41,7 +41,6 @@ async def pump_engine_info(
     game_id: str,
     board: chess.Board,
     pov: chess.Color,
-    on_payload: Optional[Callable[[dict], None]] = None,
     capture_score: Optional[dict] = None,
     cancel_token: Optional[CancelToken] = None,
     first_info_event: Optional[asyncio.Event] = None,
@@ -51,8 +50,6 @@ async def pump_engine_info(
 
     For each "interesting" info chunk (carries pv / depth / score):
     - serialize to the unified engine_info schema using the caller's POV
-    - call `on_payload(payload)` if provided (HVE uses this to cache for
-      `/game/sync` replay; the AI tool passes None)
     - if `capture_score` is provided, store the deepest seen white-POV
       score there (caller-owned dict; cleared then populated)
     - publish an `engine_info` event to the bus so the PV-table window
@@ -108,8 +105,6 @@ async def pump_engine_info(
                     first_info_event.set()
             if is_interesting_info(info):
                 payload = serialize_info(info, board=board, pov=pov)
-                if on_payload is not None:
-                    on_payload(payload)
                 if capture_score is not None and "score" in info:
                     side = info["score"].pov(chess.WHITE)
                     entry: dict

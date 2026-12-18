@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 
 # Stable for the lifetime of this process. Emitted on every outgoing
@@ -94,11 +94,16 @@ class EventBus:
 
     def __init__(self, queue_size: int = 1024) -> None:
         self._subscribers: set[asyncio.Queue[Event]] = set()
-        self._queue_size = queue_size
+        self.queue_size = queue_size
         self._lock = asyncio.Lock()
+        self._observers: list[Callable[[Event], None]] = []
+
+    def observe(self, fn: Callable[[Event], None]) -> None:
+        """Run `fn` on every publish, synchronously, before any queue sees it."""
+        self._observers.append(fn)
 
     async def subscribe(self) -> asyncio.Queue[Event]:
-        q: asyncio.Queue[Event] = asyncio.Queue(maxsize=self._queue_size)
+        q: asyncio.Queue[Event] = asyncio.Queue(maxsize=self.queue_size)
         async with self._lock:
             self._subscribers.add(q)
         return q
@@ -108,6 +113,8 @@ class EventBus:
             self._subscribers.discard(q)
 
     async def publish(self, event: Event) -> None:
+        for fn in self._observers:
+            fn(event)
         async with self._lock:
             subs = list(self._subscribers)
         for q in subs:

@@ -752,12 +752,15 @@ async def resign(request: Request) -> dict:
 
 
 @remote_router.post("/sync")
-async def sync(request: Request) -> dict:
+async def sync(request: Request, payload: dict | None = None) -> dict:
     """Re-emit the current state (board + clock) so a freshly-mounted client
-    can resync without server-side mutation."""
+    can resync without server-side mutation; `lines` adds all Search Lines
+    rows for its fresh table."""
     s = request.app.state
     if s.hve is not None:
         await _republish_best_effort(s.hve)
+        if payload and payload.get("lines"):
+            await s.hve.republish_search_info(full=True)
     return _OK
 
 
