@@ -240,9 +240,13 @@ COACH_ADDENDUM = (
     + _REPORT_LINE_RULE
     + "Leave out `recommend_move`'s depth for the max -- a shallower "
     "check can confirm a blunder. A quiet move (no capture, check or "
-    "promotion) always gets the max: what punishes it shows up late. Pass "
-    "a lower depth only for a forcing move that clearly stands out, with "
-    "no close candidates and no eval that swung between your searches. "
+    "promotion) always goes toward the max: what punishes it shows up "
+    "late. The check stops early only once the position is calm, from "
+    "the default depth on, or from a deeper one you pass for a quiet move "
+    "in a sharp position; a tricky position (`tricky` in `analyze`) or a "
+    "sacrifice never stops calm. Pass a lower depth only for a forcing "
+    "move that clearly stands out, with no close candidates and no eval "
+    "that swung between your searches. "
     "Close on the move you recommended: name it, and never explain a "
     "different one.\n"
 )
