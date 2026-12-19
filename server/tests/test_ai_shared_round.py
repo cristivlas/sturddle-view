@@ -165,6 +165,19 @@ async def test_second_recommend_in_a_round_is_refused_and_not_cached():
 
 
 @pytest.mark.asyncio
+async def test_recommend_after_a_play_out_runs_again():
+    # the model looped on a stale "not played out" rejection
+    rejected = {"error": "not_played_out"}
+    _provider, dispatched, _events = await _run([
+        [_call("r", "recommend_move", move="e4")],
+        [_step("a", "e4 idea", "e4")],
+        [_call("s", "recommend_move", move="e4")],
+        _DONE,
+    ], outputs={"recommend_move": rejected})
+    assert dispatched == ["recommend_move:e4", "play_out:e4", "recommend_move:e4"]
+
+
+@pytest.mark.asyncio
 async def test_call_after_a_final_pick_in_its_round_is_refused():
     final = {"ok": True, "uci": "e2e4", "san": "e4", FINAL_KEY: True}
     provider, dispatched, _events = await _run([

@@ -209,3 +209,67 @@ def test_trail_watch_runs_on_while_the_move_is_within_the_margin():
     watch = tools_engine._TrailWatch(board, best, 28)
     assert _feed_trail(watch, board, "e4", [-(margin - 5)] * 8, 26) is None
     assert watch.info is None
+
+
+def _feed_settle(watch, board, rows, first_depth=10):
+    """Feed the whole search two lines per depth, rows of (best, cp, second,
+    cp) from White's side; the depth it stopped at, or None."""
+    for depth, (san1, cp1, san2, cp2) in enumerate(rows, start=first_depth):
+        watch(_info(board, san1, cp1, depth, 1))
+        if watch(_info(board, san2, cp2, depth, 2)):
+            return depth
+    return None
+
+
+def _calm_watch(board, calm_from=20, calm_below=34):
+    return tools_engine._SettleWatch(board, 27, calm_from=calm_from, calm_below=calm_below)
+
+
+@pytest.mark.parametrize("calm_from,calm_below,stopped", [
+    (20, 34, 20),
+    (33, 34, 33),
+    # never at the limit: that is the full check
+    (34, 34, None),
+])
+def test_settle_watch_stops_calm_from_its_depth_short_of_the_limit(calm_from, calm_below, stopped):
+    board = chess.Board()
+    watch = _calm_watch(board, calm_from, calm_below)
+    assert _feed_settle(watch, board, [("e4", 20, "d4", 10)] * 25) == stopped
+    assert watch.calm is (stopped is not None)
+    assert watch.tricky is None
+    if stopped is not None:
+        assert watch.calm_since == stopped - tools_engine.CALM_DEPTHS + 1
+
+
+@pytest.mark.parametrize("early,late", [
+    # the best line's eval falls
+    (("e4", 80, "d4", 0), ("e4", 20, "d4", 0)),
+    # the second line closes in on a flat best (the Re7 trap)
+    (("e4", 80, "d4", 0), ("e4", 80, "d4", 55)),
+    # the best move flips, both leads small
+    (("e4", 25, "d4", 0), ("d4", 25, "e4", 0)),
+])
+def test_settle_watch_small_swing_rules_out_a_calm_stop(early, late):
+    board = chess.Board()
+    watch = _calm_watch(board)
+    assert _feed_settle(watch, board, [early] * 5 + [late] * 20) is None
+    assert watch.tricky is not None
+    assert not watch.calm
+
+
+def test_settle_watch_clear_lead_settles_a_tricky_position():
+    board = chess.Board()
+    watch = _calm_watch(board)
+    rows = [("e4", 25, "d4", 0)] * 3 + [("d4", 25, "e4", 0)] * 2 + [("e4", 300, "d4", 0)] * 20
+    assert _feed_settle(watch, board, rows) == 27
+    assert watch.tricky is not None
+    assert not watch.calm
+
+
+def test_settle_watch_sacrifice_never_stops_calm():
+    board = chess.Board()
+    for san in ("e4", "e5", "Nf3", "Nc6"):
+        board.push_san(san)
+    watch = _calm_watch(board)
+    assert _feed_settle(watch, board, [("Nd4", 20, "Bc4", 10)] * 25) is None
+    assert not watch.calm

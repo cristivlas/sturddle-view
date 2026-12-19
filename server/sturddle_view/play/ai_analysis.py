@@ -1068,7 +1068,7 @@ class _LoopState:
     # closing conclusion); gates the post-recommend nudge.
     prose_after_recommend: bool = False
     post_recommend_nudge_sent: bool = False
-    # recommend_move settled the move at full depth (FINAL_KEY); rounds whose
+    # recommend_move marked the pick final (FINAL_KEY); rounds whose
     # tool calls were refused since.
     final_pick: bool = False
     final_refusals: int = 0
@@ -2150,6 +2150,10 @@ class AIAnalysisCoordinator:
                 # result: the red-team hold below is per-call policy. Not a
                 # repeat's refusal: the same call next round must run.
                 st.last_call = (key, tool_output)
+            elif pending_tool.tool_name == PLAY_OUT_TOOL_NAME:
+                # a play_out changes recommend_move's ruling: a repeat after
+                # it is a new call
+                st.last_call = None
         # Hold the first un-red-teamed accept (one-shot; book move, fallback,
         # a move recommend_move put in place of the model's or settled as
         # final, and one already accepted exempt) BEFORE any event/transcript

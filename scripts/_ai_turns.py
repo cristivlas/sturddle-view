@@ -30,7 +30,7 @@ AI_LOGGERS = ("sturddle_view.llm", "sturddle_view.play.ai_analysis", "sturddle_v
               "sturddle_view.play.opening_reply", "sturddle_view.api._ai", "chess.engine", "asyncio")
 # once per round, same as the turn's config
 ROUND_NOISE_RE = re.compile(r"^anthropic stream: model=")
-SETTLE_RE = re.compile(r"^settle watch: depth (\d+) (\S+) (-?[\d.]+) ahead of (\S+)$")
+SETTLE_RE = re.compile(r"^settle watch: depth (\d+) (\S+) (-?[\d.]+) ahead of (\S+)(?: \((\S+) (\S+)\))?$")
 
 
 # ---------------------------------------------------------------- instances
