@@ -3649,6 +3649,16 @@ wa-dialog .settings-tabs wa-tab-panel[name="tournament"] > * + * {
 .dt-menu-col .dt-menu-toggle { flex: 1 1 auto; width: auto; }
 /* Smaller check; centered, since its shorter line box would ride high. */
 .dt-menu .tmb-dd-item.tmb-active::before { font-size: 0.625rem; top: 50%; transform: translateY(-50%); }
+/* Column visibility: checkboxes, apart from the menu's other checks. */
+.dt-menu .dt-menu-toggle::before {
+  content: ""; position: absolute; left: 7px; top: 50%; transform: translateY(-50%);
+  box-sizing: border-box; width: 11px; height: 11px;
+  border: 1px solid var(--muted); border-radius: 2px;
+}
+.dt-menu .dt-menu-toggle.tmb-active::before {
+  content: "\2713"; background: var(--accent); border-color: var(--accent); color: var(--bg);
+  font-size: 0.5625rem; line-height: 9px; text-align: center;
+}
 .dt-menu .tmb-dd-item:disabled, .ribbon-more-menu .tmb-dd-item:disabled,
 .header-more-menu .tmb-dd-item:disabled { opacity: 0.5; cursor: default; }
 .dt-menu-move {
@@ -3667,6 +3677,21 @@ wa-dialog .settings-tabs wa-tab-panel[name="tournament"] > * + * {
    stay focusable and keep the disabled dimming. */
 @media (hover: hover) {
   .dt-menu-col:not(:focus-within) .dt-menu-move { color: transparent; }
+}
+/* Touch: a drag handle instead of the move arrows (column-header.js), which
+   stay for screen readers (visually hidden); touch-action keeps the drag
+   from scrolling the menu; no long-press selection or callout. */
+.dt-menu-grip {
+  display: none; padding: 4px 8px; color: var(--muted);
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.dt-menu-dragging { background: var(--panel-item-hover); }
+@media (hover: none) {
+  .dt-menu-move {
+    position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap;
+  }
+  .dt-menu-grip { display: inline-flex; }
 }
 /* Baseline, not middle: the taller menu button in the first cell would
    otherwise push that cell's label below the other labels. */

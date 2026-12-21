@@ -34,10 +34,14 @@ const PIN_LABEL = "Pinned last";
 const PIN_HTML = `<wa-icon class="dt-pin" name="${PIN_ICON}" label="${PIN_LABEL}" title="${PIN_LABEL}"></wa-icon>`;
 const MOVE = Object.freeze({ UP: -1, DOWN: 1 });
 const MOVE_LABEL = Object.freeze({ [MOVE.UP]: "Move up:", [MOVE.DOWN]: "Move down:" });
-const MENU_ACTION = Object.freeze({ TOGGLE: "toggle", FIT: "fit", RESET: "reset" });
+const MENU_ACTION = Object.freeze({ TOGGLE: "toggle", FIT: "fit", RESET: "reset", ORDER: "order" });
 const ENABLED_BTN = "button:not(:disabled)";
 // Columns menu: a column's row, and the stable focus id on each control.
 const MENU_COL_CLASS = "dt-menu-col";
+// Touch reorder (styles.css): a row's drag handle, and the row while dragged.
+const MENU_GRIP_CLASS = "dt-menu-grip";
+const MENU_DRAGGING_CLASS = "dt-menu-dragging";
+const GRIP_HTML = `<span class="${MENU_GRIP_CLASS}" aria-hidden="true"><wa-icon name="grip-lines"></wa-icon></span>`;
 const FID_ATTR = "data-fid";
 const MENU_CONTROL_SEL = `button[${FID_ATTR}]`;
 // Shared head-table class for factory-wide header CSS (styles.css).
@@ -200,7 +204,7 @@ function menuHtml(layout, byKey, traits, visibleCount) {
         { disabled: moveTarget(layout, byKey, i, dir) < 0, attrs: ` data-dir="${dir}" aria-label="${label}" title="${label}"` });
     };
     const moves = !traits.reorder ? ""
-      : col.pinEnd ? PIN_HTML : move(MOVE.UP, UP_ICON) + move(MOVE.DOWN, DOWN_ICON);
+      : col.pinEnd ? PIN_HTML : move(MOVE.UP, UP_ICON) + move(MOVE.DOWN, DOWN_ICON) + GRIP_HTML;
     const toggle = menuBtnHtml(`${key}:${MENU_ACTION.TOGGLE}`,
       `tmb-dd-item dt-menu-toggle${shown ? ` ${MENU_CHECKED_CLASS}` : ""}`, escapeHtml(name),
       { disabled: lockToggle, attrs: ` data-action="${MENU_ACTION.TOGGLE}"` });
@@ -411,19 +415,177 @@ function menuButtonPx(thead) {
   return w ? w + (parseFloat(getComputedStyle(btn).marginRight) || 0) : 0;
 }
 
-// Each shown column's max-content width (header + rows), measured on an
-// offscreen auto-layout copy carrying both tables' classes: { natural,
-// minimum }, the latter with room for a sort arrow (see fitPcts).
-function naturalWidths({ wrap, headTable, bodyTable, thead, tbody }) {
+// Whitespace runs CSS collapses (not NBSP or U+202F), and those at a cell's
+// edges, which it drops.
+const CSS_SPACE_RE = /[ \t\n\r\f]+/g;
+const CSS_EDGE_SPACE_RE = /^[ \t\n\r\f]+|[ \t\n\r\f]+$/g;
+// Attributes whose values never change layout: tooltips, row ids, a11y state.
+const NEUTRAL_ATTR_RE = /^(title$|data-|aria-)/;
+
+// Bumped on every web-font load: cached text widths go stale. One listener
+// for the module, so it pins no table.
+let fontEpoch = 0;
+document.fonts.addEventListener("loadingdone", () => { fontEpoch++; });
+
+const attrSig = (el) => Array.from(el.attributes)
+  .filter((a) => !NEUTRAL_ATTR_RE.test(a.name))
+  .map((a) => `${a.name}=${a.value}`)
+  .join(" ");
+
+// Canvas text widths, cached per font and text; sweep() after a pass keeps
+// only the widths it used, so changing text (live counts) doesn't pile up.
+function textMeter() {
+  const ctx = document.createElement("canvas").getContext("2d");
+  let kept = new Map();
+  let used = new Map();
+  let lastFont = null;
+  const width = (font, text) => {
+    let fontUsed = used.get(font);
+    if (!fontUsed) used.set(font, fontUsed = new Map());
+    let w = fontUsed.get(text) ?? kept.get(font)?.get(text);
+    if (w === undefined) {
+      if (font !== lastFont) ctx.font = lastFont = font;
+      w = ctx.measureText(text).width;
+    }
+    fontUsed.set(text, w);
+    return w;
+  };
+  return {
+    width,
+    sweep() {
+      if (!used.size) return;
+      kept = used;
+      used = new Map();
+    },
+    clear() { kept = new Map(); used = new Map(); },
+  };
+}
+
+function textStyle(el) {
+  const cs = getComputedStyle(el);
+  return {
+    font: `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`,
+    spacing: parseFloat(cs.letterSpacing) || 0,
+    transform: cs.textTransform,
+  };
+}
+
+// Laid-out width of a text run: canvas has no letter-spacing or text-transform.
+function styledWidth(meter, { font, spacing, transform }, raw) {
+  let text = raw.replace(CSS_SPACE_RE, " ");
+  if (transform === "uppercase") text = text.toUpperCase();
+  else if (transform === "lowercase") text = text.toLowerCase();
+  return meter.width(font, text) + spacing * [...text].length;
+}
+
+// A cell's markup with the text blanked, and its text runs with their elements.
+function cellParts(td) {
+  if (!td.firstElementChild) {
+    return { sig: `${attrSig(td)}|#`, slots: [{ text: td.textContent.replace(CSS_EDGE_SPACE_RE, ""), el: td }] };
+  }
+  const slots = [];
+  let sig = "";
+  const walk = (node) => {
+    for (let n = node.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === Node.TEXT_NODE) {
+        slots.push({ text: n.data, el: node });
+        sig += "#";
+      } else if (n.nodeType === Node.ELEMENT_NODE) {
+        sig += `<${n.localName} ${attrSig(n)}>`;
+        walk(n);
+        sig += ">";
+      }
+    }
+  };
+  walk(td);
+  return { sig: `${attrSig(td)}|${sig}`, slots };
+}
+
+const dominates = (a, b) => a.every((w, k) => w >= b[k]);
+
+// Picks the body rows whose layout gives every column's max-content width.
+// Same-markup cells differ only in their text runs, and max-content never
+// shrinks as a run widens, so a cell no same-markup cell beats in every run
+// covers the rest. Per-row widths are cached until the row mutates or a
+// font changes (font size setting, web-font load). Rows re-lay their cells
+// whenever the shown columns change, so skip needs no cache key.
+function createRowPicker() {
+  const meter = textMeter();
+  let rows = new WeakMap();
+  let fontKey = null;
+
+  // Full-width rows (null) would spread their text across the columns.
+  function measureRow(tr, skip, styles) {
+    const cells = Array.from(tr.cells);
+    if (cells.some((td) => td.hasAttribute("colspan"))) return null;
+    const trSig = attrSig(tr);
+    return cells.map((td, i) => {
+      if (skip.has(i)) return null;
+      const { sig, slots } = cellParts(td);
+      const group = `${i}|${trSig}|${sig}`;
+      const widths = slots.map(({ text, el }, k) => {
+        const key = `${group}|${k}`;
+        if (!styles.has(key)) styles.set(key, textStyle(el));
+        return styledWidth(meter, styles.get(key), text);
+      });
+      return { group, widths };
+    });
+  }
+
+  return {
+    // skip: column indexes whose width is not used.
+    pick(tbody, skip) {
+      const key = `${fontEpoch}|${textStyle(tbody).font}`;
+      if (key !== fontKey) {
+        this.clear();
+        fontKey = key;
+      }
+      const styles = new Map();
+      const fronts = new Map();
+      for (const tr of tbody.rows) {
+        if (!rows.has(tr)) rows.set(tr, measureRow(tr, skip, styles));
+        for (const cell of rows.get(tr) ?? []) {
+          if (!cell) continue;
+          const front = fronts.get(cell.group) ?? [];
+          if (front.some((f) => dominates(f.widths, cell.widths))) continue;
+          fronts.set(cell.group, front.filter((f) => !dominates(cell.widths, f.widths)).concat({ tr, widths: cell.widths }));
+        }
+      }
+      meter.sweep();
+      return new Set(Array.from(fronts.values(), (front) => front.map((f) => f.tr)).flat());
+    },
+    invalidate(records, tbody) {
+      for (const r of records) {
+        const el = r.target.nodeType === Node.ELEMENT_NODE ? r.target : r.target.parentElement;
+        const tr = el?.closest("tr");
+        if (tr?.parentElement === tbody) rows.delete(tr);
+      }
+    },
+    clear() {
+      meter.clear();
+      rows = new WeakMap();
+    },
+  };
+}
+
+// Each shown column's max-content width (header + the picked rows), measured
+// on an offscreen auto-layout copy carrying both tables' classes: { natural,
+// minimum }, the latter with room for a sort arrow (see fitPcts). Skipped
+// columns are blanked in the copy.
+function naturalWidths({ wrap, headTable, bodyTable, thead, tbody, picker, skip }) {
   const probe = document.createElement("table");
   probe.className = `${headTable.className} ${bodyTable.className}`;
   Object.assign(probe.style, {
     position: "absolute", visibility: "hidden", left: "0", top: "0",
     tableLayout: "auto", width: "max-content",
   });
-  probe.append(thead.cloneNode(true), tbody.cloneNode(true));
-  // Full-width rows would spread their text across the columns.
-  for (const td of probe.querySelectorAll("tbody td[colspan]")) td.parentElement.remove();
+  const body = tbody.cloneNode(false);
+  for (const tr of picker.pick(tbody, skip)) {
+    const copy = tr.cloneNode(true);
+    for (const i of skip) copy.cells[i]?.replaceChildren();
+    body.append(copy);
+  }
+  probe.append(thead.cloneNode(true), body);
   wrap.append(probe);
   const widths = () => Array.from(probe.rows[0].cells, (c) => c.getBoundingClientRect().width);
   const natural = widths();
@@ -442,7 +604,8 @@ function naturalWidths({ wrap, headTable, bodyTable, thead, tbody }) {
 
 // The Columns menu: a top-layer popover (escapes the scrollers' and WinBox's
 // clip) rebuilt from html() on open. A control's click runs onAction({
-// action, key, dir }), which re-lays out the table; the menu then refocuses.
+// action, key, dir }), a row drag onAction({ action, order }); either
+// re-lays out the table, then the menu refocuses.
 // look (its panel's) wires its own controls.
 function createColumnsMenu({ wrap, thead, html, onAction, look }) {
   const menu = document.createElement("ul");
@@ -469,6 +632,44 @@ function createColumnsMenu({ wrap, thead, html, onAction, look }) {
     else focusFirstItem(menu);
   }
 
+  // Touch reorder: movable neighbors the pointer passes swap to the row's
+  // other side (the row itself never moves: detaching it would drop the
+  // pointer capture). pinEnd rows have no grip, so they stay last. The
+  // release applies the new order.
+  function dragRow(grip, pointerId) {
+    const row = grip.closest(`.${MENU_COL_CLASS}`);
+    const keys = () => Array.from(menu.querySelectorAll(`.${MENU_COL_CLASS}`), (li) => li.dataset.key);
+    const start = keys();
+    const movable = (li) => li?.querySelector(`.${MENU_GRIP_CLASS}`) ? li : null;
+    const mid = (li) => {
+      const r = li.getBoundingClientRect();
+      return r.top + r.height / 2;
+    };
+    function onMove(ev) {
+      for (;;) {
+        const prev = movable(row.previousElementSibling);
+        const next = movable(row.nextElementSibling);
+        if (prev && ev.clientY < mid(prev)) row.after(prev);
+        else if (next && ev.clientY > mid(next)) row.before(next);
+        else return;
+      }
+    }
+    const listening = new AbortController();
+    function end(drop) {
+      listening.abort();
+      const order = keys();
+      if (drop && order.some((k, i) => k !== start[i])) onAction({ action: MENU_ACTION.ORDER, order });
+      render();
+      focusControl(menu.querySelector(`[${FID_ATTR}="${CSS.escape(`${row.dataset.key}:${MENU_ACTION.TOGGLE}`)}"]`));
+    }
+    row.classList.add(MENU_DRAGGING_CLASS);
+    grip.setPointerCapture(pointerId);
+    const { signal } = listening;
+    grip.addEventListener("pointermove", onMove, { signal });
+    grip.addEventListener("pointerup", () => end(true), { signal });
+    grip.addEventListener("lostpointercapture", () => end(false), { signal });
+  }
+
   function onClick(ev) {
     const btn = ev.target.closest(MENU_CONTROL_SEL);
     if (!btn || btn.disabled) return;
@@ -492,6 +693,10 @@ function createColumnsMenu({ wrap, thead, html, onAction, look }) {
   }
 
   menu.addEventListener("click", onClick);
+  menu.addEventListener("pointerdown", (ev) => {
+    const grip = ev.target.closest(`.${MENU_GRIP_CLASS}`);
+    if (grip) dragRow(grip, ev.pointerId);
+  });
   attachMenuNav(menu, { close });
   // Closing with focus inside (Esc, Tab) would drop it to <body>: hand it
   // back to the button instead. (A light-dismiss click already moved focus.)
@@ -536,13 +741,31 @@ function createColumnsMenu({ wrap, thead, html, onAction, look }) {
   };
 }
 
+// Attribute sets that keep the value (refreshRows' className) or touch a
+// layout-neutral one (rowNav's aria-selected) change no width.
+const changesLayout = (r) => r.type !== "attributes"
+  || (!NEUTRAL_ATTR_RE.test(r.attributeName) && r.oldValue !== r.target.getAttribute(r.attributeName));
+
 // Auto-fit: while isOn(), refit() once a frame after any body change and on
-// schedule() (layout, table resize). Returns { schedule, destroy }.
-function watchAutoFit(tbody, isOn, refit) {
+// schedule() (layout, table resize). Changed rows drop out of the picker's
+// cache, and any change while off drops it all (it would only hold memory).
+// Returns { schedule, destroy }.
+function watchAutoFit(tbody, isOn, refit, picker) {
   const frame = rafCoalesce(refit);
   const schedule = () => { if (isOn()) frame(); };
-  const observer = new MutationObserver(schedule);
-  observer.observe(tbody, { childList: true, subtree: true, characterData: true });
+  const observer = new MutationObserver((all) => {
+    const records = all.filter(changesLayout);
+    if (!records.length) return;
+    if (!isOn()) {
+      picker.clear();
+      return;
+    }
+    picker.invalidate(records, tbody);
+    frame();
+  });
+  observer.observe(tbody, {
+    childList: true, subtree: true, characterData: true, attributes: true, attributeOldValue: true,
+  });
   return {
     schedule,
     destroy() {
@@ -731,7 +954,9 @@ export function createColumnHeader({
   function fitColumns() {
     const cols = visibleCols();
     const btnPx = menuButtonPx(thead);
-    const { natural, minimum } = naturalWidths({ wrap, headTable, bodyTable, thead, tbody });
+    // px: the pinEnd column takes the rest, so its content isn't measured.
+    const skip = new Set(px ? cols.flatMap((c, i) => (c.pinEnd ? [i] : [])) : []);
+    const { natural, minimum } = naturalWidths({ wrap, headTable, bodyTable, thead, tbody, picker, skip });
     natural[0] -= btnPx;
     minimum[0] -= btnPx;
     if (px) {
@@ -751,10 +976,12 @@ export function createColumnHeader({
     liveSizes.splice(0, liveSizes.length, ...shownSizes(visibleCols()).sizes);
     applyLive(liveSizes);
   }
-  const autoFit = traits.fit ? watchAutoFit(tbody, () => layout.auto, refit) : null;
+  const picker = traits.fit ? createRowPicker() : null;
+  const autoFit = traits.fit ? watchAutoFit(tbody, () => layout.auto, refit, picker) : null;
 
-  function applyMenuAction({ action, key, dir }) {
-    if (dir !== null) moveColumn(layout, byKey, key, dir);
+  function applyMenuAction({ action, key, dir, order }) {
+    if (action === MENU_ACTION.ORDER) layout.order = order;
+    else if (dir !== null) moveColumn(layout, byKey, key, dir);
     else if (action === MENU_ACTION.TOGGLE) toggleColumn(layout, key, visibleCols().length);
     else if (action === MENU_ACTION.FIT) {
       layout.auto = !layout.auto;
