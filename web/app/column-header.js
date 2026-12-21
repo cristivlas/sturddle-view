@@ -34,10 +34,14 @@ const PIN_LABEL = "Pinned last";
 const PIN_HTML = `<wa-icon class="dt-pin" name="${PIN_ICON}" label="${PIN_LABEL}" title="${PIN_LABEL}"></wa-icon>`;
 const MOVE = Object.freeze({ UP: -1, DOWN: 1 });
 const MOVE_LABEL = Object.freeze({ [MOVE.UP]: "Move up:", [MOVE.DOWN]: "Move down:" });
-const MENU_ACTION = Object.freeze({ TOGGLE: "toggle", FIT: "fit", RESET: "reset" });
+const MENU_ACTION = Object.freeze({ TOGGLE: "toggle", FIT: "fit", RESET: "reset", ORDER: "order" });
 const ENABLED_BTN = "button:not(:disabled)";
 // Columns menu: a column's row, and the stable focus id on each control.
 const MENU_COL_CLASS = "dt-menu-col";
+// Touch reorder (styles.css): a row's drag handle, and the row while dragged.
+const MENU_GRIP_CLASS = "dt-menu-grip";
+const MENU_DRAGGING_CLASS = "dt-menu-dragging";
+const GRIP_HTML = `<span class="${MENU_GRIP_CLASS}" aria-hidden="true"><wa-icon name="grip-lines"></wa-icon></span>`;
 const FID_ATTR = "data-fid";
 const MENU_CONTROL_SEL = `button[${FID_ATTR}]`;
 // Shared head-table class for factory-wide header CSS (styles.css).
@@ -200,7 +204,7 @@ function menuHtml(layout, byKey, traits, visibleCount) {
         { disabled: moveTarget(layout, byKey, i, dir) < 0, attrs: ` data-dir="${dir}" aria-label="${label}" title="${label}"` });
     };
     const moves = !traits.reorder ? ""
-      : col.pinEnd ? PIN_HTML : move(MOVE.UP, UP_ICON) + move(MOVE.DOWN, DOWN_ICON);
+      : col.pinEnd ? PIN_HTML : move(MOVE.UP, UP_ICON) + move(MOVE.DOWN, DOWN_ICON) + GRIP_HTML;
     const toggle = menuBtnHtml(`${key}:${MENU_ACTION.TOGGLE}`,
       `tmb-dd-item dt-menu-toggle${shown ? ` ${MENU_CHECKED_CLASS}` : ""}`, escapeHtml(name),
       { disabled: lockToggle, attrs: ` data-action="${MENU_ACTION.TOGGLE}"` });
@@ -600,7 +604,8 @@ function naturalWidths({ wrap, headTable, bodyTable, thead, tbody, picker, skip 
 
 // The Columns menu: a top-layer popover (escapes the scrollers' and WinBox's
 // clip) rebuilt from html() on open. A control's click runs onAction({
-// action, key, dir }), which re-lays out the table; the menu then refocuses.
+// action, key, dir }), a row drag onAction({ action, order }); either
+// re-lays out the table, then the menu refocuses.
 // look (its panel's) wires its own controls.
 function createColumnsMenu({ wrap, thead, html, onAction, look }) {
   const menu = document.createElement("ul");
@@ -627,6 +632,44 @@ function createColumnsMenu({ wrap, thead, html, onAction, look }) {
     else focusFirstItem(menu);
   }
 
+  // Touch reorder: movable neighbors the pointer passes swap to the row's
+  // other side (the row itself never moves: detaching it would drop the
+  // pointer capture). pinEnd rows have no grip, so they stay last. The
+  // release applies the new order.
+  function dragRow(grip, pointerId) {
+    const row = grip.closest(`.${MENU_COL_CLASS}`);
+    const keys = () => Array.from(menu.querySelectorAll(`.${MENU_COL_CLASS}`), (li) => li.dataset.key);
+    const start = keys();
+    const movable = (li) => li?.querySelector(`.${MENU_GRIP_CLASS}`) ? li : null;
+    const mid = (li) => {
+      const r = li.getBoundingClientRect();
+      return r.top + r.height / 2;
+    };
+    function onMove(ev) {
+      for (;;) {
+        const prev = movable(row.previousElementSibling);
+        const next = movable(row.nextElementSibling);
+        if (prev && ev.clientY < mid(prev)) row.after(prev);
+        else if (next && ev.clientY > mid(next)) row.before(next);
+        else return;
+      }
+    }
+    const listening = new AbortController();
+    function end(drop) {
+      listening.abort();
+      const order = keys();
+      if (drop && order.some((k, i) => k !== start[i])) onAction({ action: MENU_ACTION.ORDER, order });
+      render();
+      focusControl(menu.querySelector(`[${FID_ATTR}="${CSS.escape(`${row.dataset.key}:${MENU_ACTION.TOGGLE}`)}"]`));
+    }
+    row.classList.add(MENU_DRAGGING_CLASS);
+    grip.setPointerCapture(pointerId);
+    const { signal } = listening;
+    grip.addEventListener("pointermove", onMove, { signal });
+    grip.addEventListener("pointerup", () => end(true), { signal });
+    grip.addEventListener("lostpointercapture", () => end(false), { signal });
+  }
+
   function onClick(ev) {
     const btn = ev.target.closest(MENU_CONTROL_SEL);
     if (!btn || btn.disabled) return;
@@ -650,6 +693,10 @@ function createColumnsMenu({ wrap, thead, html, onAction, look }) {
   }
 
   menu.addEventListener("click", onClick);
+  menu.addEventListener("pointerdown", (ev) => {
+    const grip = ev.target.closest(`.${MENU_GRIP_CLASS}`);
+    if (grip) dragRow(grip, ev.pointerId);
+  });
   attachMenuNav(menu, { close });
   // Closing with focus inside (Esc, Tab) would drop it to <body>: hand it
   // back to the button instead. (A light-dismiss click already moved focus.)
@@ -932,8 +979,9 @@ export function createColumnHeader({
   const picker = traits.fit ? createRowPicker() : null;
   const autoFit = traits.fit ? watchAutoFit(tbody, () => layout.auto, refit, picker) : null;
 
-  function applyMenuAction({ action, key, dir }) {
-    if (dir !== null) moveColumn(layout, byKey, key, dir);
+  function applyMenuAction({ action, key, dir, order }) {
+    if (action === MENU_ACTION.ORDER) layout.order = order;
+    else if (dir !== null) moveColumn(layout, byKey, key, dir);
     else if (action === MENU_ACTION.TOGGLE) toggleColumn(layout, key, visibleCols().length);
     else if (action === MENU_ACTION.FIT) {
       layout.auto = !layout.auto;
