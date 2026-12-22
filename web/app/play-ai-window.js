@@ -1591,7 +1591,7 @@ export function markAiDone({
     }
     if (noResponse) {
       slot.append(_terminalNote(
-        "Model produced no answer. Try a different model -- some stream only chain-of-thought.",
+        "The model finished without giving an answer. Try again, or pick a different model in Settings.",
       ));
       return;
     }
