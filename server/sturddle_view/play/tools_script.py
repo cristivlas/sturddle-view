@@ -27,7 +27,7 @@ from ..config import (
 from ..env_utils import env_bool, env_int
 from ..error_detail import ERROR_KEY
 from ..llm.tools import DETAIL_KEY, ToolSpec, object_schema, string_prop
-from .tools_engine import must_read
+from .tools_engine import MOVE_NOTATION_CONSTRAINT, must_read
 
 SCRIPT_TOOL_NAME = "run_script"
 CODE_MODE_ENABLED = env_bool("SV_AI_CODE", True)
@@ -142,7 +142,7 @@ def script_api(apis: Iterable[ToolSpec], example: str) -> str:
     """The functions only a script can call, for the system prompt: args,
     result shape and usage notes up front, since no card follows a
     script's calls."""
-    lines = ["run_script functions:", example]
+    lines = ["run_script functions:", f"Moves:{MOVE_NOTATION_CONSTRAINT}", example]
     for spec in apis:
         schema = spec.wire_schema()
         props = schema.get("properties", {})
@@ -153,10 +153,11 @@ def script_api(apis: Iterable[ToolSpec], example: str) -> str:
             if kind == "array":
                 kind = f"list of {prop.get('items', {}).get('type', 'value')}"
             optional = "" if arg in required else ", optional"
-            lines.append(f"    {arg} ({kind}{optional}): {prop.get('description', '')}")
+            about = prop.get("description", "").replace(MOVE_NOTATION_CONSTRAINT, "")
+            lines.append(f"    {arg} ({kind}{optional}): {about}")
         if spec.returns:
             lines.append(f"    returns: {spec.returns}")
-        if note := spec.script_note or spec.card:
+        if note := spec.card if spec.script_note is None else spec.script_note:
             lines.append(f"    notes: {note}")
     return "\n".join(lines)
 

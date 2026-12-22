@@ -96,7 +96,8 @@ class ToolSpec:
     extra_properties: Callable[[], dict[str, Any]] | None = None
     # the result's shape; set = callable only from run_script in code mode
     returns: str | None = None
-    # code mode: usage notes for a script's calls, in place of the card
+    # code mode: usage notes for a script's calls, in place of the card;
+    # "" when the rules and description already say it all
     script_note: str | None = None
 
     def wire_schema(self) -> dict[str, Any]:

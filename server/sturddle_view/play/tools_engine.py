@@ -354,14 +354,14 @@ _ANALYZE_GAME_ID_FALLBACK = "ai-analyze"
 # a move string. PGN-style continuation marks ('...d6', '23...Nf6') are
 # not SAN; the server strips them defensively (see _strip_move_prefix)
 # but the prompt steers models away to keep tool inputs clean.
-_MOVE_NOTATION_CONSTRAINT = (
+MOVE_NOTATION_CONSTRAINT = (
     " Use bare UCI or SAN -- no PGN continuation prefix "
     "('...d6' should be 'd6')."
 )
 _MOVE_ARG_DESCRIPTION = (
     "Move in UCI (e.g. 'g1f3', 'e7e8q') or SAN (e.g. "
     "'Nf3', 'O-O', 'exd5')."
-    + _MOVE_NOTATION_CONSTRAINT
+    + MOVE_NOTATION_CONSTRAINT
 )
 
 # Tool names -- single source of truth (the ToolSpecs below use them, and
@@ -482,7 +482,7 @@ TOP_MOVES_TOOL_SPEC = ToolSpec(
             _MOVES_KEY: string_list_prop(
                 "Candidate moves in UCI or SAN. Capped at "
                 f"{TOP_MOVES_MAX_N}; extras dropped."
-                + _MOVE_NOTATION_CONSTRAINT
+                + MOVE_NOTATION_CONSTRAINT
             ),
             _DEPTH_KEY: integer_prop(
                 "Per-candidate depth. Go deeper when candidates score "
@@ -532,6 +532,7 @@ PIECE_AT_TOOL_SPEC = ToolSpec(
         required=[_SQUARE_KEY],
     ),
     card=_PIECE_AT_CARD,
+    script_note="",
     returns=f"{{{_SQUARE_KEY}, {_PIECE_KEY}: {{type, color, symbol}} | None}}",
 )
 
@@ -554,6 +555,7 @@ VALIDATE_MOVE_TOOL_SPEC = ToolSpec(
         required=[MOVE_KEY],
     ),
     card=_VALIDATE_MOVE_CARD,
+    script_note="",
     returns=f"{{legal: True, {_UCI_KEY}, {_SAN_KEY}}}",
 )
 
@@ -2083,7 +2085,7 @@ REPORT_LINE_TOOL_SPEC = ToolSpec(
             _MOVES_KEY: string_list_prop(
                 "The line's moves in UCI or SAN, in order. Capped at "
                 f"{REPORT_LINE_MAX_PLIES} plies."
-                + _MOVE_NOTATION_CONSTRAINT
+                + MOVE_NOTATION_CONSTRAINT
             ),
             _FROM_FEN_KEY: string_prop(
                 "Position the line starts from, or 'startpos'. Omit to "
@@ -2891,13 +2893,14 @@ class PlayOutRecord:
             or first in self._survivors
         )
 
-    def admit(self, idea: str, first: chess.Move | None = None) -> None:
+    def admit(self, idea: str, first: chess.Move | None = None, *, free: bool = False) -> None:
         """Count `idea` in: called once its step has searched. One that
-        opens with `first`, already played out, takes no slot."""
+        opens with `first`, already played out, or a `free` one takes no
+        slot."""
         key = idea_key(idea)
         if key in self._branches:
             return
-        if key not in self._ideas and first in self._survivors:
+        if key not in self._ideas and (free or first in self._survivors):
             self._branches.add(key)
         else:
             self._ideas.add(key)
@@ -3450,7 +3453,7 @@ PLAY_OUT_TOOL_SPEC = ToolSpec(
                 "The idea's label; the same label continues its line."
             ),
             MOVE_KEY: string_prop(
-                "Your next move in the idea, UCI or SAN." + _MOVE_NOTATION_CONSTRAINT
+                "Your next move in the idea, UCI or SAN." + MOVE_NOTATION_CONSTRAINT
             ),
         },
         required=[PLAY_OUT_IDEA_KEY, MOVE_KEY],
@@ -3555,11 +3558,15 @@ def make_play_out_tool(
     search_cache: SearchCache | None = None,
     situation_provider: SituationProvider | None = None,
     replay_first_step: Callable[[], bool] | None = None,
+    code_mode: Callable[[], bool] | None = None,
 ) -> AnalyzeTool:
     """Build the `play_out` async tool: one step of an idea per call.
     `replay_first_step` (True in a code-mode turn): an idea's first move
     sent again, as a script run again from the top does, gets its first
-    step back. The
+    step back. `code_mode` (True in a code-mode turn): a new idea opening
+    with the engine's own move takes no slot, and a step that gives
+    material up and loses past the margin fails when it gives check or
+    comes later in an idea that did not open with a sacrifice. The
     eval before is a search of the line's position; the search after the
     model's move gives the eval after and, as its pv[0], the opponent's
     reply -- two searches per step (more for a step that would fail: see
@@ -3603,7 +3610,9 @@ def make_play_out_tool(
             return tool_error(_IDEA_DONE_ERROR, _IDEA_DONE_DETAIL.format(moves=caps.max_moves))
         move, kind, detail = parse_move_reporting(line.board, raw)
         opening = move if move is not None and not line.moves else None
-        if not record.has_room(idea, opening):
+        strict = code_mode is not None and code_mode()
+        free = strict and opening is not None and opening == record.engine_best
+        if not free and not record.has_room(idea, opening):
             return tool_error(_IDEA_LIMIT_ERROR, _IDEA_LIMIT_DETAIL)
         if move is None:
             # a step kept without a reply leaves the line on the opponent's turn
@@ -3680,7 +3689,7 @@ def make_play_out_tool(
             return tool_error(err.kind, err.detail)
         if cancelled:
             return {_CANCELLED_KEY: True}
-        record.admit(idea, opening)
+        record.admit(idea, opening, free=free)
 
         before = before_info.get(_SCORE_KEY)
         after_score = after_info.get(_SCORE_KEY)
@@ -3741,8 +3750,13 @@ def make_play_out_tool(
         if drop is not None:
             out[_DROP_KEY] = drop
         if drop is not None and drop > caps.margin_cp:
-            # walking into mate is no sacrifice
-            if not sacrifice or _mate_sign(after_score, mover) < 0:
+            # walking into mate is no sacrifice; in code mode neither is a
+            # check the deeper search still finds losing, nor one inside a
+            # quiet idea
+            if not sacrifice or _mate_sign(after_score, mover) < 0 or (
+                strict and _is_sacrifice(line.board, move)
+                and (line.board.gives_check(move) or (bool(line.moves) and not opened))
+            ):
                 out[_FAILED_KEY] = True
                 out[REASON_KEY] = _STEP_FAILED_REASON.format(san=out[MOVE_KEY]) + (
                     "" if line.moves else _FIRST_STEP_FAILED_NOTE
@@ -3842,7 +3856,7 @@ TEST_AIM_TOOL_SPEC = ToolSpec(
         {
             _REPLY_KEY: string_prop(
                 "The opponent's reply to the move under test, UCI or SAN."
-                + _MOVE_NOTATION_CONSTRAINT
+                + MOVE_NOTATION_CONSTRAINT
             ),
         },
         required=[_REPLY_KEY],

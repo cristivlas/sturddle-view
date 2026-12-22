@@ -817,6 +817,7 @@ def _setup_ai(app: FastAPI) -> None:
             search_cache=ai_search_cache,
             situation_provider=_ai_situation_provider,
             replay_first_step=_ai_code_mode,
+            code_mode=_ai_code_mode,
         ),
     )
     # top_moves: the narrator's one-call way to rank its candidate moves
