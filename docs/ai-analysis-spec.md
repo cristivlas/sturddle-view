@@ -115,7 +115,10 @@ or user cancel. Every exit emits a terminal `ai_info` event with a
 
 ### Code mode
 
-On by default; `SV_AI_CODE=0` turns it off. Implementation:
+On by default; `SV_AI_CODE=0` turns it off. A provider can turn it off
+for its models (`code_mode = False` on the provider class): Ollama does,
+since small local models write scripts that don't run. Each turn follows
+the provider running it. Implementation:
 `server/sturddle_view/play/tools_script.py`.
 
 The narrator calls `recommend_move` and `run_script` directly. Every
@@ -148,9 +151,6 @@ the same way.
   builtins. Limits are counts, never wall clock: `SV_AI_CODE_MAX_CALLS`,
   `SV_AI_CODE_MAX_STEPS`, `SV_AI_CODE_MAX_SIZE`. It guards against model
   mistakes; it is not a boundary against hostile code.
-
-Small local models may write scripts that don't run; turn code mode off
-for them.
 
 ### Planner + verifier subagents
 
@@ -209,7 +209,7 @@ sub-run's `test_aim` calls replayed are exempt -- and a "refuted" no
 line (`refutation`) for the narrator to narrate.
 
 **Aims that test nothing.** `delegate` refuses, before any sub-run, an
-aim that is the move itself, an opponent's move, or a step `play_out`
+aim that is the move itself (or its own square), an opponent's move, or a step `play_out`
 saw fail in that line (the error names the steps it kept), and a move
 while the engine's own move at the root has not been played out (its
 pick would be rejected for it). The same move and aim asked again get

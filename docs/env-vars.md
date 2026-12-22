@@ -164,7 +164,7 @@ source; check the file when a precise value matters.
 | `SV_AI_UNSTABLE_EXTRA_DEPTH` | `4` | Two same-depth searches of one move that disagree by `SV_AI_SETTLE_GAP`: the next request for it searches this many plies deeper (clamped to the max depth). | `server/sturddle_view/play/tools_engine.py` |
 | `SV_AI_MAX_IDEAS` | `3` | Ideas `play_out` takes per turn; a new idea past it is refused until a rejected submit opens one more. A new idea opening with a first move already played out takes no slot. | `server/sturddle_view/play/play_out_caps.py` |
 | `SV_AI_PLAY_OUT_MAX_MOVES` | `2` | The model's own moves per `play_out` idea. | `server/sturddle_view/play/play_out_caps.py` |
-| `SV_AI_CODE` | `1` | Code mode: the narrator calls its board and engine tools from a script (`run_script`) instead of one by one; `0` goes back to direct tool calls. See [ai-analysis-spec.md](ai-analysis-spec.md#code-mode). | `server/sturddle_view/play/tools_script.py` |
+| `SV_AI_CODE` | `1` | Code mode: the narrator calls its board and engine tools from a script (`run_script`) instead of one by one; `0` goes back to direct tool calls. Ollama always uses direct calls. See [ai-analysis-spec.md](ai-analysis-spec.md#code-mode). | `server/sturddle_view/play/tools_script.py` |
 | `SV_AI_CODE_MAX_CALLS` | `16` | Code mode: tool calls per script. | `server/sturddle_view/play/tools_script.py` |
 | `SV_AI_CODE_MAX_STEPS` | `200` | Code mode: loop steps per script; also the longest `range`. | `server/sturddle_view/play/tools_script.py` |
 | `SV_AI_CODE_MAX_SIZE` | `50000` | Code mode: largest value a script may build (items plus string characters); ten times that in items over the whole script. | `server/sturddle_view/play/tools_script.py` |
