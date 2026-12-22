@@ -462,7 +462,13 @@ class _Validator(ast.NodeVisitor):
         func = node.func
         if isinstance(func, ast.Attribute):
             raise _rejected(node, _ATTRIBUTE_HINT)
-        if not isinstance(func, ast.Name) or func.id not in self._reserved:
+        if isinstance(func, ast.Name) and func.id not in self._reserved:
+            raise _rejected(node, (
+                f"{func.id} is not a script function: call your other tools "
+                "directly, outside the script; a script calls only the listed "
+                "functions and helpers"
+            ))
+        if not isinstance(func, ast.Name):
             raise _rejected(node, "only the listed functions and helpers can be called")
         self._callees.add(id(func))
         if any(kw.arg is None for kw in node.keywords):

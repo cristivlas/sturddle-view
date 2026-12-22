@@ -183,3 +183,11 @@ async def test_harness_failure_is_not_a_script_error():
 
     with pytest.raises(RuntimeError, match="bus down"):
         await execute_script("play_out(idea='a', move='e4')", broken, _TOOLS)
+
+
+async def test_a_direct_tool_in_a_script_says_to_call_it_directly():
+    # a model that calls a direct tool (recommend_move) from a script is
+    # told where it belongs, not just that it is unlisted
+    out, calls = await _run("r = recommend_move(move='e4')\nresult = r")
+    assert out["error"] == "script_rejected" and not calls
+    assert "recommend_move" in out["detail"] and "directly" in out["detail"]
