@@ -28,7 +28,7 @@ from _ai_turns import (
     LOG_LINE_RE, MAIN, TURN_SEPARATOR, Turn, build_turn, dup_ids, first_request,
     instance_paths, live_instances, live_log, loads, log_files, local, logs_between, model_of, new_nudges, parse_blocks,
     parse_log, provider_name, result_error, round_text, rounds, split_turns, thinking_config, tool_calls,
-    turn_id,
+    turn_id, script_calls, script_ids, script_inner_ids, script_parent,
 )
 
 DEFAULT_OUT = Path.home() / "Projects" / "sturddle-view-research"
@@ -279,6 +279,17 @@ def md_turn(t: Turn, row: dict | None, logs: list[str], indent: int = 0) -> list
         out.append(f"{pre}- question: {t.user[:INPUT_CAP]!r}")
     nudges = new_nudges(t)
     dups = dup_ids(t)
+    inner = script_calls(t)
+    inner_ids = script_inner_ids(inner)
+
+    def call_lines(c: dict, label: str) -> tuple[str, str]:
+        tid = c.get("tool_use_id")
+        dup = "DUP " if tid in dups else ""
+        return (
+            f"- {dup}{label} {c.get('tool_name')} {compact(c.get('tool_input'), INPUT_CAP)}",
+            f"    → {compact(t.results.get(tid, '(no result)'))}",
+        )
+
     for rnd in rounds(t):
         chunks = t.chunks.get(rnd, [])
         usage = [c.get("usage") for c in chunks if c.get("kind") == "usage"]
@@ -294,12 +305,14 @@ def md_turn(t: Turn, row: dict | None, logs: list[str], indent: int = 0) -> list
                 out.append(f"{pre}{kind.upper()}" + (f" ({len(txt)} chars):" if kind == "thinking" else ":"))
                 out.extend(pre + "    " + ln for ln in txt.splitlines())
         for c in chunks:
-            if c.get("kind") != "tool_use":
+            if c.get("kind") != "tool_use" or c.get("tool_use_id") in inner_ids:
                 continue
             tid = c.get("tool_use_id")
-            dup = "DUP " if tid in dups else ""
-            out.append(f"{pre}- {dup}TOOL {c.get('tool_name')} {compact(c.get('tool_input'), INPUT_CAP)}")
-            out.append(f"{pre}    → {compact(t.results.get(tid, '(no result)'))}")
+            call, result = call_lines(c, "TOOL")
+            out.append(pre + call)
+            for ic in inner.get(tid, []):
+                out.extend(f"{pre}    {ln}" for ln in call_lines(ic, "SCRIPT CALL"))
+            out.append(pre + result)
             for child in t.children.get(tid, []):
                 out.extend(md_turn(child, None, [], indent + 1))
     for child in t.orphans:
@@ -317,12 +330,14 @@ def md_turn(t: Turn, row: dict | None, logs: list[str], indent: int = 0) -> list
 def call_rows(t: Turn, row: dict, verifier: bool = False):
     """one row per tool call, the verifier runs' after their delegate call."""
     dups = dup_ids(t)
+    scripts = script_ids(t)
     for rnd, c in tool_calls(t):
         tid = c.get("tool_use_id")
         res = t.results.get(tid)
         yield {"inst": row["inst"], "turn": row["id"], "round": rnd, "verifier": verifier,
                "provider": row["provider"], "model": model_of(t) or row["model"], "mode": row["mode"],
                "tool": c.get("tool_name"), "input": c.get("tool_input"), "dup": tid in dups,
+               "script": script_parent(c, scripts),
                "error": result_error(res), "result": compact(res, CALL_RESULT_CAP)}
         for child in t.children.get(tid, []):
             yield from call_rows(child, row, True)

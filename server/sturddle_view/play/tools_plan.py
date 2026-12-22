@@ -31,6 +31,7 @@ PLAN_TOOL_SPEC = ToolSpec(
         "the move that survives its play-out decides."
     ),
     input_schema=object_schema({}),
+    returns="{plan: str}",
 )
 
 

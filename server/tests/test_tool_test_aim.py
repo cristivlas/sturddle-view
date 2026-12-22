@@ -167,12 +167,13 @@ async def test_short_pv_shortens_the_horizon(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_replies_are_capped_per_delegate(monkeypatch):
-    test = AimTest(_E4, "d4")
+    test = AimTest(_E4, "d4", replies=VERIFIER_MAX_REPLIES - 1)
     tool = _tool(monkeypatch, test=test)
-    for _ in range(VERIFIER_MAX_REPLIES):
-        assert "error" not in await _reply(tool, "e5")
-    out = await _reply(tool, "e5")
-    assert out["error"] == "replies_spent"
+    first = await _reply(tool, "e5")
+    assert "error" not in first
+    # the same reply again, in the other notation, is free
+    assert await _reply(tool, "e7e5") == first
+    assert (await _reply(tool, "a6"))["error"] == "replies_spent"
 
 
 @pytest.mark.asyncio

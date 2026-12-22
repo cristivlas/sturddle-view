@@ -94,6 +94,10 @@ class ToolSpec:
     # Properties merged into input_schema each time schemas() is built, for
     # args that exist only under live conditions (analyze's `lines`).
     extra_properties: Callable[[], dict[str, Any]] | None = None
+    # the result's shape; set = callable only from run_script in code mode
+    returns: str | None = None
+    # code mode: usage notes for a script's calls, in place of the card
+    script_note: str | None = None
 
     def wire_schema(self) -> dict[str, Any]:
         extra = self.extra_properties() if self.extra_properties else None
@@ -157,5 +161,15 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return list(self._tools.keys())
 
+    def without(self, names: set[str]) -> ToolRegistry:
+        """A copy minus `names`, same order and renderer."""
+        out = ToolRegistry(render=self._render)
+        out._tools = {k: v for k, v in self._tools.items() if k not in names}
+        return out
+
     def specs(self) -> list[ToolSpec]:
         return [self._rendered(spec) for spec, _ in self._tools.values()]
+
+    def script_specs(self) -> list[ToolSpec]:
+        """the tools that give a result shape: script-only in code mode"""
+        return [spec for spec in self.specs() if spec.returns]

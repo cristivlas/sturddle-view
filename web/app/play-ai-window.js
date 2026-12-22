@@ -158,6 +158,7 @@ const TOOL = Object.freeze({
   PLAY_OUT: "play_out",
   TEST_AIM: "test_aim",
   PLAN: "plan",
+  RUN_SCRIPT: "run_script",
   // Progress steps of recommend_move's check, nested under its row: which
   // search the board arrow and Search Lines are showing right now.
   ENGINE_BEST: "engine_best",
@@ -416,6 +417,7 @@ const TOOL_FRIENDLY_LABELS = {
   [TOOL.PLAY_OUT]:       ["Playing out an idea", "Trying an idea", "Testing an idea"],
   [TOOL.TEST_AIM]:       ["Can they stop it?", "Looking for a defense", "Challenging the plan", "Does it hold up?", "Seeking a refutation", "Anticipating the reply"],
   [TOOL.PLAN]:           ["Consulting the plan", "Recalling the strategy", "Reviewing the plan"],
+  [TOOL.RUN_SCRIPT]:     ["Running a script", "Chaining ideas", "Working through a script"],
 };
 
 // Tools whose label shows the actual move under consideration ("Considering
@@ -892,8 +894,10 @@ export function appendAiToolCall({
     head.append(label);
     line._label = label;
     line._baseLabel = label.textContent;
+    // a script reads best as itself
+    const code = name === TOOL.RUN_SCRIPT ? input?.code : null;
     const args = formatToolArgs(input);
-    const raw = args ? `${name}(${args})` : `${name}()`;
+    const raw = typeof code === "string" ? code : args ? `${name}(${args})` : `${name}()`;
     const toggle = document.createElement("span");
     toggle.className = "play-ai-tool-toggle";
     // CSS-drawn triangle, rotated when open (see .play-ai-tool-toggle).

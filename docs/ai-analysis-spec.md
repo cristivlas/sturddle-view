@@ -48,6 +48,8 @@ Tournament mode is out of scope.
   (`analyze`, `top_moves`, `recommend_move`, `validate_move`,
   `piece_at`); the narrator additionally has `delegate` (spawns a
   verifier sub-run) -- see §Planner + verifier subagents.
+- **Scripts:** `server/sturddle_view/play/tools_script.py` (`run_script`
+  and its sandbox) -- see §Code mode.
 - **Events:** `ai_info` (prose stream), `ai_thinking`, `ai_tool_call`,
   `ai_tool_call_failed`, `ai_recommendation` on `events.py` `EventKind`.
 - **Client panel:** `web/app/play-ai-window.js`; mirrors
@@ -111,6 +113,45 @@ The loop terminates on: clean exit (no tool_use),
 or user cancel. Every exit emits a terminal `ai_info` event with a
 `done` payload so the UI never hangs.
 
+### Code mode
+
+On by default; `SV_AI_CODE=0` turns it off. Implementation:
+`server/sturddle_view/play/tools_script.py`.
+
+The narrator calls `recommend_move` and `run_script` directly. Every
+other tool, `delegate` included, is a function it can call only from the
+Python script it passes to `run_script`: one script can rank candidates,
+play the best ones out, red-team the survivor and branch on the replies,
+and only the fields it assigns to `result` go back. That saves rounds,
+and input tokens on every later round. The verifier scripts its tools
+the same way.
+
+- **Which tools:** a narrator tool whose `ToolSpec` sets `returns` (its
+  result shape). `recommend_move` stays direct so the red-team hold, the
+  final check and "Answer now" work as before.
+- **What the model sees:** the functions' args, result shapes and notes,
+  with an example, follow the `Tools:` block in the system prompt
+  (`script_api`). `CODE_MODE_PROMPT_SWAPS` rewrites the rules worded for
+  one call per round. A script-only tool called directly gets
+  `unknown_tool` and a hint.
+- **Inner calls** run through the same per-call path as direct ones, so
+  idea and move caps, the played-out gate, UI events and the transcript
+  still apply. Their ids are `<script id>.<n>`, and their rows nest under
+  the script's. A script may play several steps of one idea, since it
+  reads each reply first, and calls `delegate` at most once.
+- **What always comes back:** `flagged` carries every error, failed
+  step, cut-short result and note, even when the script drops it. A
+  script that fails returns the error, its line and `outputs`, every
+  call made before it.
+- **Sandbox:** the source must pass an AST whitelist (no attributes,
+  imports, `def`, `while` or item assignment) and runs in-process without
+  builtins. Limits are counts, never wall clock: `SV_AI_CODE_MAX_CALLS`,
+  `SV_AI_CODE_MAX_STEPS`, `SV_AI_CODE_MAX_SIZE`. It guards against model
+  mistakes; it is not a boundary against hostile code.
+
+Small local models may write scripts that don't run; turn code mode off
+for them.
+
 ### Planner + verifier subagents
 
 The narration loop conflates two jobs -- narration (judgment, short prose
@@ -167,10 +208,18 @@ sub-run's `test_aim` calls replayed are exempt -- and a "refuted" no
 `test_aim` result in that sub-run backs. A backed refutation carries its
 line (`refutation`) for the narrator to narrate.
 
-**Red-team hold.** The first accepted `recommend_move` of a turn with no
-prior delegate verdict is held once (`error=red_team_first`) and the
+**Aims that test nothing.** `delegate` refuses, before any sub-run, an
+aim that is the move itself, an opponent's move, or a step `play_out`
+saw fail in that line (the error names the steps it kept), and a move
+while the engine's own move at the root has not been played out (its
+pick would be rejected for it). The same move and aim asked again get
+the first answer.
+
+**Red-team hold.** The first accepted `recommend_move` of a turn whose
+move was never red-teamed is held once (`error=red_team_first`) and the
 model is asked to red-team the move first; a stalled model still gets
-its pick on the next attempt. Not held: a move `recommend_move`
+its pick on the next attempt. A pick sent in the same round as a
+red-team that refuted its aim is held once too (`verdict_unread`). Not held: a move `recommend_move`
 switched in itself (`replaced`) or settled as final (`final`), the book
 move, and a re-accept of the turn's recommended move. A refutation no `test_aim` backed counts
 as a verdict (the withheld envelope carries `move_survived`): the aim
@@ -312,7 +361,10 @@ then on `recommend_move` takes the best played-out move unconditionally
 (a move not played out is replaced by the one with the best eval after
 its first step; a dominated one is flagged `weaker_than_best`), with no
 red-team hold. Nothing played out, or the nudge ignored: the turn ends
-without a recommendation.
+without a recommendation. A model stuck making one call for no progress
+(failing again, or coming back the same) `SV_AI_MAX_SAME_CALLS` times in
+a row gets the same nudge with rounds to spare; with nothing to fall
+back on, the turn ends there instead of at the round cap.
 
 The dominance check runs two searches -- the engine's free best as the
 baseline, then the candidate restricted -- and reports each as a progress
@@ -346,7 +398,9 @@ engine's own pick.
   `board_provider` (no FEN input). Uses UCI `searchmoves` (python-chess
   `root_moves` kwarg). MultiPV engine: one search for all candidates
   (ignores Lines); otherwise one search each. Capped at
-  `SV_AI_SEARCH_DEPTH` in a live game, as `analyze` is. SHIPPED.
+  `SV_AI_SEARCH_DEPTH` in a live game, as `analyze` is. Past the live
+  game the engine's own move joins the list, flagged `engine_pick`.
+  SHIPPED.
 - `report_line(moves)` - pure legality replay of a SAN/UCI continuation
   (no engine); grounds any line the narrator names before naming it.
   Capped at `SV_AI_REPORT_LINE_MAX_PLIES`. SHIPPED.
@@ -360,12 +414,15 @@ engine's own pick.
   continues it (an illegal one also with `legal_moves` for that piece).
   Steps of different ideas
   may go out together; a second step of one idea in a round is refused
-  (`one_step_per_idea`). Narrator-only. SHIPPED.
+  (`one_step_per_idea`), except inside a script. A new idea that opens
+  with a first move already played out takes no idea slot.
+  Narrator-only. SHIPPED.
 - `test_aim(reply)` - the verifier's attack on the delegated aim: reply
   soundness, then the aim forced along the free line for
   `SV_AI_AIM_HORIZON` moves; a line that ends early with the aim never
   legal is `untested`, not refuted. Up to `SV_AI_VERIFIER_MAX_REPLIES`
-  replies per delegate. Verifier-only. SHIPPED.
+  replies per delegate; a reply tested again returns its first result
+  without using one. Verifier-only. SHIPPED.
 - `plan()` - the playbook's plan line for the live position; input for
   the narrator's ideas, not the answer. Narrator-only. SHIPPED.
 - `related_openings(family=None)` - pure lookup over the vendored opening
@@ -395,7 +452,8 @@ prompt. Adding a tool requires no manual edit to the prompt; removing
 one cannot drift.
 
 Per-tool usage guidance (how to interpret results, edge cases) lives
-in **tool cards** -- see §Skills layer below.
+in **tool cards** -- see §Skills layer below. In code mode a script-only
+tool's card (or its `script_note`) is part of the functions list instead.
 
 ### Skills layer
 

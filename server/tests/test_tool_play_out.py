@@ -62,11 +62,16 @@ _SCRIPT = {
 }
 
 
-def _tool(monkeypatch, board: chess.Board, record: PlayOutRecord, script=_SCRIPT, calls=None):
+def _tool(
+    monkeypatch, board: chess.Board, record: PlayOutRecord, script=_SCRIPT, calls=None,
+    **kw,
+):
     calls = [] if calls is None else calls
     monkeypatch.setattr(tools_engine, "_run_one_search", scripted_search(script, calls))
     bus = EventBus()
-    tool = make_play_out_tool(lambda: None, bus=bus, board_provider=lambda: board, record=record)
+    tool = make_play_out_tool(
+        lambda: None, bus=bus, board_provider=lambda: board, record=record, **kw,
+    )
     return tool, bus
 
 
@@ -377,3 +382,78 @@ async def test_other_ideas_get_no_note(monkeypatch):
     tool = _gift_tool(monkeypatch, _gift_situation())
     out = await _step(tool, "Nb3 develop", "Nb3")
     assert "note" not in out
+
+
+@pytest.mark.asyncio
+async def test_failed_later_step_is_no_aim(monkeypatch):
+    # a failed later step can't be the red-team's aim; a kept one can, an
+    # unproven sacrifice included (it takes the idea's slot: no other aim)
+    script = {
+        **_SCRIPT,
+        (epd_after("e4", "e5", "f3"), None): (100, ["d7d5"]),
+        (epd_after("e4", "e5", "Ba6"), None): (300, ["b7a6"]),
+    }
+    record = PlayOutRecord()
+    tool, _bus = _tool(monkeypatch, chess.Board(), record, script=script)
+    first = chess.Move.from_uci("e2e4")
+    await _step(tool, "e4 idea", "e4")
+    assert (await _step(tool, "e4 idea", "f3"))["failed"] is True
+    assert record.dropped(first, "f3")
+    gift = await _step(tool, "e4 idea", "Ba6")
+    assert "failed" not in gift and "gives material up" in gift["note"]
+    assert not record.dropped(first, "Ba6")
+    await _step(tool, "e4 two", "e4")
+    await _step(tool, "e4 two", "Nf3")
+    assert not record.dropped(first, "Nf3")
+
+
+@pytest.mark.asyncio
+async def test_new_idea_from_a_played_out_move_uses_no_slot(monkeypatch):
+    # a fresh label on a first move already played out is a branch of that
+    # idea: it plays on at the cap, without spending the grant
+    script = {
+        **_SCRIPT,
+        (epd_after("c4"), None): (-30, ["e7e5"]),
+        (epd_after("e4", "e5", "d4"), None): (-20, ["e5d4"]),
+    }
+    record = PlayOutRecord()
+    tool, _bus = _tool(monkeypatch, chess.Board(), record, script=script)
+    for idea, move in list(zip(("a", "b", "c", "d"), ("e4", "d4", "f3", "c4")))[:MAX_IDEAS]:
+        assert "error" not in await _step(tool, idea, move)
+    assert "error" not in await _step(tool, "e4, aim d4", "e4")
+    assert "error" not in await _step(tool, "e4, aim d4", "d4")
+    assert not record.grant_spent
+    # a first move that failed is no branch
+    assert (await _step(tool, "f3 again", "f3"))["error"] == "idea_limit"
+
+
+@pytest.mark.asyncio
+async def test_first_step_notes_the_engines_move_at_the_root(monkeypatch):
+    # the red-team waits for it to be played out; later steps don't change it
+    record = PlayOutRecord()
+    tool, _bus = _tool(monkeypatch, chess.Board(), record)
+    await _step(tool, "e4, aim d4", "e4")
+    await _step(tool, "e4, aim d4", "Nf3")
+    assert record.engine_best == chess.Move.from_uci("d2d4")
+
+
+@pytest.mark.parametrize("code_mode", [True, False])
+@pytest.mark.asyncio
+async def test_idea_first_move_again_returns_its_first_step(monkeypatch, code_mode):
+    # code mode: a script run again from the top replays the idea's first
+    # move; it gets that step back, unsearched, and the line goes on as
+    # before. Out of code mode the move is played after the line, as ever.
+    calls: list = []
+    record = PlayOutRecord()
+    tool, _bus = _tool(
+        monkeypatch, chess.Board(), record, calls=calls, replay_first_step=code_mode,
+    )
+    first = await _step(tool, "e4, aim d4", "e4")
+    searched = len(calls)
+    again = await _step(tool, "e4, aim d4", "e4")
+    if not code_mode:
+        assert again["error"] == "illegal_move"
+        return
+    assert again == first
+    assert len(calls) == searched
+    assert (await _step(tool, "e4, aim d4", "Nf3"))["line"] == "1.e4 e5 2.Nf3 Nc6"

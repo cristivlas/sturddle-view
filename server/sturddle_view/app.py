@@ -127,6 +127,7 @@ from .play.tools_openings import (
     make_related_openings_tool,
 )
 from .play.tools_plan import PLAN_TOOL_SPEC, make_plan_tool
+from .play.tools_script import CODE_MODE_ENABLED
 from .recent_imports import RecentImports
 from .tournament.fastchess import FastchessRunner
 from .tournament.orchestrator import Orchestrator, wrap_event_for_bus
@@ -811,6 +812,7 @@ def _setup_ai(app: FastAPI) -> None:
             settings_provider=_ai_settings_provider,
             search_cache=ai_search_cache,
             situation_provider=_ai_situation_provider,
+            replay_first_step=CODE_MODE_ENABLED,
         ),
     )
     # top_moves: the narrator's one-call way to rank its candidate moves
@@ -826,6 +828,7 @@ def _setup_ai(app: FastAPI) -> None:
             settings_provider=_ai_settings_provider,
             search_cache=ai_search_cache,
             multipv_max_provider=_ai_multipv_max,
+            add_engine_best=True,
         ),
     )
     # report_line: structured grounding for the narrator -- pure legality
@@ -927,6 +930,7 @@ def _setup_ai(app: FastAPI) -> None:
         play_out_record=ai_play_out_record,
         turn_prep=_ai_turn_prep,
         cache_scope_provider=_ai_engine_scope,
+        code_mode=CODE_MODE_ENABLED,
     )
     # Register `delegate` last: it dispatches to the coordinator's verifier
     # sub-run, so the coordinator must exist first.
@@ -935,6 +939,7 @@ def _setup_ai(app: FastAPI) -> None:
         make_delegate_tool(
             app.state.ai_coordinator.delegate_runner(),
             board_provider=_ai_board_provider,
+            play_out_record=ai_play_out_record,
         ),
     )
 

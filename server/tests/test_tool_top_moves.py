@@ -408,3 +408,32 @@ async def test_analyze_depth_capped_at_the_default_in_a_live_game(monkeypatch, l
     assert out["limits_used"]["depth"] == want
     assert depths == [want]
     assert ("note" in out["limits_used"]) == live
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.asyncio
+async def test_top_moves_adds_the_engines_move_past_the_live_game(monkeypatch, live):
+    # a list without the engine's move sends the model down weaker lines;
+    # a live game keeps its one search
+    from sturddle_view.play.tools_engine import SearchCache
+    from .scripted_search import epd_after, scripted_search
+
+    script = {
+        (epd_after(), None): (30, ["d2d4"]),
+        (epd_after(), "e2e4"): (20, ["e2e4"]),
+        (epd_after(), "g1f3"): (10, ["g1f3"]),
+        (epd_after(), "d2d4"): (30, ["d2d4"]),
+    }
+    monkeypatch.setattr(tools_engine, "_run_one_search", scripted_search(script, []))
+    board = chess.Board()
+    tool = make_top_moves_tool(
+        lambda: None, bus=EventBus(), board_provider=lambda: board,
+        search_cache=SearchCache(live_root_provider=lambda: board if live else None),
+        multipv_max_provider=lambda: 1, add_engine_best=True,
+    )
+    out = await tool({"moves": ["e4", "Nf3"]}, cancel_token=CancelToken())
+    picks = [(c["move_san"], c.get("engine_pick")) for c in out["candidates"]]
+    if live:
+        assert picks == [("e4", None), ("Nf3", None)]
+    else:
+        assert picks == [("d4", True), ("e4", None), ("Nf3", None)]
