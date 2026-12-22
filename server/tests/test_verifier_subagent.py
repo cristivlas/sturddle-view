@@ -2024,3 +2024,15 @@ async def test_delegate_repeat_returns_the_first_answer():
     first = await delegate({"move": "e4", "aim": "d4", "question": "a?"}, cancel_token=CancelToken())
     again = await delegate({"move": "e2e4", "aim": "2.d4", "question": "b?"}, cancel_token=CancelToken())
     assert again == first and ran == [("e2e4", "d4")]
+
+
+@pytest.mark.parametrize("aim", ["f3", "Nf3", "g1f3"])
+@pytest.mark.asyncio
+async def test_delegate_aim_on_the_moves_own_square_is_the_move(aim):
+    # 'f3' for Nf3 names where the move lands: it tests nothing
+    async def never(_question, _move, _aim):
+        raise AssertionError("runner must not run on the move itself")
+
+    delegate = make_delegate_tool(never, board_provider=(lambda: chess.Board()))
+    out = await delegate({"move": "Nf3", "aim": aim, "question": "q"}, cancel_token=CancelToken())
+    assert out["error"] == "aim_is_move"

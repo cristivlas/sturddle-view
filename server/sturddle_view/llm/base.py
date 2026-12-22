@@ -151,6 +151,9 @@ class LLMProvider(ABC):
     prompt_rules: str = ""
     # (shared rule, this provider's version) pairs swapped into the prompt
     prompt_swaps: tuple[tuple[str, str], ...] = ()
+    # code mode (SV_AI_CODE) for this provider's models: False calls every
+    # tool directly
+    code_mode: bool = True
 
     def _require_api_key(self, api_key: str) -> None:
         if not api_key:

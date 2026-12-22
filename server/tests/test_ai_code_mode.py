@@ -99,3 +99,24 @@ def test_code_mode_swaps_hit_the_prompt(mode):
         assert old in prompt
     swapped = assemble_system_prompt(mode, tools_api="run_script functions:")
     assert all(old not in swapped and new in swapped for old, new in swaps)
+
+
+class _NoCodeProvider(ScriptedProvider):
+    code_mode = False
+
+
+@pytest.mark.asyncio
+async def test_provider_without_code_mode_gets_direct_tools():
+    # a provider that turns code mode off (local models) calls every tool
+    # directly, though the coordinator runs in code mode
+    reg = ToolRegistry()
+    spec = ToolSpec(name="play_out", description="p", input_schema={"type": "object"}, returns="{move}")
+    reg.register(spec, lambda input_, *, cancel_token: None)
+    provider = _NoCodeProvider(rounds=[_DONE])
+    coord = AIAnalysisCoordinator(
+        EventBus(), provider, registry=reg, board_provider=lambda: chess.Board(), code_mode=True,
+    )
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=1)
+    names = [t["name"] for t in provider.last_call["tools"]]
+    assert names == ["play_out"]
+    assert not coord.turn_code_mode()

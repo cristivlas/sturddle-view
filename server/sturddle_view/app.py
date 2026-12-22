@@ -643,6 +643,10 @@ def _setup_ai(app: FastAPI) -> None:
         coord = ai_coordinator(app.state)
         return coord.turn_fallback() if coord is not None else False
 
+    def _ai_code_mode() -> bool:
+        coord = ai_coordinator(app.state)
+        return coord.turn_code_mode() if coord is not None else False
+
     def _ai_aim_provider():
         coord = ai_coordinator(app.state)
         return coord.active_aim() if coord is not None else None
@@ -812,7 +816,7 @@ def _setup_ai(app: FastAPI) -> None:
             settings_provider=_ai_settings_provider,
             search_cache=ai_search_cache,
             situation_provider=_ai_situation_provider,
-            replay_first_step=CODE_MODE_ENABLED,
+            replay_first_step=_ai_code_mode,
         ),
     )
     # top_moves: the narrator's one-call way to rank its candidate moves

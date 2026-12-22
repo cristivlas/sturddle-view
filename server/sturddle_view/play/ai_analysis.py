@@ -682,7 +682,8 @@ def make_delegate_tool(
             return tool_error(_STRONGER_UNTRIED_ERROR, _STRONGER_UNTRIED_DETAIL.format(
                 best=board.san(best), move=board.san(move),
             ))
-        if bare_san(aim) in (bare_san(board.san(move)), move.uci()):
+        own = (bare_san(board.san(move)), move.uci(), chess.square_name(move.to_square))
+        if bare_san(aim) in own:
             return _aim_error(_AIM_IS_MOVE_ERROR, _AIM_IS_MOVE_DETAIL, play_out_record, move)
         if _is_reply(board, move, aim):
             detail = _AIM_IS_REPLY_DETAIL.format(aim=aim, move=board.san(move))
@@ -1521,7 +1522,8 @@ class AIAnalysisCoordinator:
         # use to swap prompts / agents without rebuilding the coordinator.
         self._provider = provider
         self._registry = registry if registry is not None else ToolRegistry()
-        # run_script in place of the tools a script can chain (SV_AI_CODE)
+        # run_script in place of the tools a script can chain (SV_AI_CODE),
+        # for a provider that takes it: see turn_code_mode
         self._code_mode = code_mode
         # Engine-backed toolset for verifier sub-runs (delegate target).
         # When None, `delegate` has nothing to dispatch to and the
@@ -2559,7 +2561,7 @@ class AIAnalysisCoordinator:
     def _leak_names(self) -> list[str]:
         """Tool names and result keys the prose must never carry."""
         names = self._registry.names() + [_VERDICT_KEY]
-        if self._code_mode:
+        if self.turn_code_mode():
             names.append(SCRIPT_TOOL_NAME)
         if self._verifier_registry is not None:
             names += self._verifier_registry.names()
@@ -2764,6 +2766,12 @@ class AIAnalysisCoordinator:
         record = self._play_out_record
         return record is not None and record.grant_spent
 
+    def turn_code_mode(self) -> bool:
+        """Code mode for the turn's provider (the default one between
+        turns): on unless SV_AI_CODE or the provider turns it off."""
+        provider = self._active_provider or self._provider
+        return self._code_mode and getattr(provider, "code_mode", True)
+
     def turn_fallback(self) -> bool:
         """True once the in-flight turn fell back, for recommend_move's
         fallback_provider; False between turns."""
@@ -2807,7 +2815,7 @@ class AIAnalysisCoordinator:
         """The tools of `registry` the model calls directly and, in code
         mode, all of them for its scripts' calls plus the prompt text on
         those (with the `example` script)."""
-        if not self._code_mode:
+        if not self.turn_code_mode():
             return registry, None, ""
         specs = registry.script_specs()
         direct = registry.without({s.name for s in specs})

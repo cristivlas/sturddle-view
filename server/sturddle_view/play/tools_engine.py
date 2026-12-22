@@ -3554,11 +3554,12 @@ def make_play_out_tool(
     settings_provider: SettingsProvider | None = None,
     search_cache: SearchCache | None = None,
     situation_provider: SituationProvider | None = None,
-    replay_first_step: bool = False,
+    replay_first_step: Callable[[], bool] | None = None,
 ) -> AnalyzeTool:
     """Build the `play_out` async tool: one step of an idea per call.
-    `replay_first_step` (code mode): an idea's first move sent again, as a
-    script run again from the top does, gets its first step back. The
+    `replay_first_step` (True in a code-mode turn): an idea's first move
+    sent again, as a script run again from the top does, gets its first
+    step back. The
     eval before is a search of the line's position; the search after the
     model's move gives the eval after and, as its pv[0], the opponent's
     reply -- two searches per step (more for a step that would fail: see
@@ -3589,7 +3590,7 @@ def make_play_out_tool(
         if not isinstance(raw, str) or not raw.strip():
             return tool_error(INVALID_INPUT_ERROR, MOVE_EMPTY_DETAIL)
         line = record.line(idea, board)
-        if replay_first_step and line.moves and (
+        if replay_first_step is not None and replay_first_step() and line.moves and (
             (kept := record.first_step(idea)) is not None
             and parse_move_reporting(board, raw)[0] == line.moves[0]
         ):

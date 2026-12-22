@@ -446,7 +446,8 @@ async def test_idea_first_move_again_returns_its_first_step(monkeypatch, code_mo
     calls: list = []
     record = PlayOutRecord()
     tool, _bus = _tool(
-        monkeypatch, chess.Board(), record, calls=calls, replay_first_step=code_mode,
+        monkeypatch, chess.Board(), record, calls=calls,
+        replay_first_step=lambda: code_mode,
     )
     first = await _step(tool, "e4, aim d4", "e4")
     searched = len(calls)
