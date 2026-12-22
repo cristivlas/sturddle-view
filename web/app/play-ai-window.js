@@ -1478,20 +1478,16 @@ export function appendAiDelta(text, roundIndex = 0, thinkingMs = null) {
   });
 }
 
-// A round-cap note linking Settings -> Analysis between `lead` and `tail`.
-// Shared by the narrator tool-call cap and the verifier-rounds cap (same tab).
-function _roundCapNote(lead, tail) {
+function _terminalNote(...parts) {
   const note = document.createElement("div");
   note.className = ROUNDCAP_CLASS;
-  note.append(lead, settingsLink(SETTINGS_TAB_ANALYSIS), tail);
+  note.append(...parts);
   return note;
 }
 
-function _terminalNote(message) {
-  const note = document.createElement("div");
-  note.className = ROUNDCAP_CLASS;
-  note.textContent = message;
-  return note;
+// A terminal note linking Settings -> Analysis between `lead` and `tail`.
+function _settingsNote(lead, tail) {
+  return _terminalNote(lead, settingsLink(SETTINGS_TAB_ANALYSIS), tail);
 }
 
 // `rounds` is the server's count (silent rounds leave no panel to count).
@@ -1577,21 +1573,22 @@ export function markAiDone({
     // completed fine, so render the note without returning -- it sits above
     // any other terminal marker below.
     if (verifierRoundCap) {
-      slot.append(_roundCapNote(
+      slot.append(_settingsNote(
         "A verification step stopped early at its round cap. Raise \"Max subagent rounds\" in ",
         " for fuller checks.",
       ));
     }
     if (roundCap) {
-      slot.append(_roundCapNote(
+      slot.append(_settingsNote(
         "Stopped early at the tool-call cap. Raise \"Max rounds\" in ",
         " to allow more rounds.",
       ));
       return;
     }
     if (noResponse) {
-      slot.append(_terminalNote(
-        "The model finished without giving an answer. Try again, or pick a different model in Settings.",
+      slot.append(_settingsNote(
+        "The model finished without giving an answer. Try again, or pick a different model in ",
+        ".",
       ));
       return;
     }
