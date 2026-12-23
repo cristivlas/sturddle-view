@@ -49,6 +49,7 @@ import {
   latestVisibleAiProse,
   isAiProgressStep,
   showAiSearchMove,
+  setEngineBestMove,
   setEngineVerdict,
 } from "../play-ai-window.js";
 import { terminationLabel } from "../format-termination.js";
@@ -2531,7 +2532,10 @@ export const playPerspective = {
       boardStyle: initialBoardStyle,
       fetchLineOpenings: (fen, moves) =>
         ctx.api("POST", "/openings/line", { fen, moves }).then((r) => r.results),
-      onBestMove: showAiSearchMove,
+      onBestMove: (san, side) => {
+        showAiSearchMove(san);
+        setEngineBestMove(san, side);
+      },
       onVerdict: setEngineVerdict,
       onMove: async (uci) => {
         // Drop during analysis: exit analysis and play the move. A running

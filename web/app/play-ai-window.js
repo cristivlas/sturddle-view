@@ -10,6 +10,7 @@
 
 import { createDockableWindow, DOCK_ORDER, getPvLineBoard, isMobileLayout, PV_TABLE_TITLE } from "./play-dock-windows.js";
 import { APP_EVT } from "./app-events.js";
+import { SIDE_LABEL } from "./chess-consts.js";
 import { SHOWABLE_TOOLTIP } from "./pv-table.js";
 import { pvFrames } from "./pv-walk.js";
 import { FEN } from "../vendor/cm-chessboard/src/model/Position.js";
@@ -668,7 +669,8 @@ export function isAiOpen() {
 }
 
 const ENGINE_ONLY_LEAD = "See ";
-const ENGINE_ONLY_MID = " for moves. For AI commentary, switch providers in ";
+const ENGINE_ONLY_TAIL = " for details.";
+const ENGINE_ONLY_AI_HINT = " For AI analysis and commentary, choose a provider in ";
 // The window's right-click entry: it opens a dialog.
 const SETTINGS_MENU_LABEL = "Settings...";
 const ENGINE_ONLY_CLASS = "play-ai-engine-only";
@@ -680,6 +682,9 @@ function openAiSettings() {
 
 // The stand-in's verdict span; non-null also marks the panel engine-only.
 let verdictEl = null;
+// What it says: the best line's standing, then its first move.
+let engineVerdict = null;
+let engineBestMove = null;
 
 // Engine-only stand-in body, spinner on until Stop; resetAi() clears it.
 // Phones skip it (inline below the board, it costs scarce height), but
@@ -696,10 +701,10 @@ export function openAiEngineOnly(showLines, elapsedMs) {
   const note = document.createElement("p");
   note.className = ENGINE_ONLY_CLASS;
   verdictEl = document.createElement("span");
-  note.append(verdictEl, ENGINE_ONLY_LEAD, deepLink(PV_TABLE_TITLE, showLines));
+  setEngineVerdict(null);
+  note.append(verdictEl, ENGINE_ONLY_LEAD, deepLink(PV_TABLE_TITLE, showLines), ENGINE_ONLY_TAIL);
   // Remote clients can't open Settings.
-  if (isRemote()) note.append(".");
-  else note.append(ENGINE_ONLY_MID, settingsLink(SETTINGS_TAB_ANALYSIS), ".");
+  if (!isRemote()) note.append(ENGINE_ONLY_AI_HINT, settingsLink(SETTINGS_TAB_ANALYSIS), ".");
   inst.body?._rounds.append(note);
 }
 
@@ -707,10 +712,25 @@ export function isAiEngineOnly() {
   return inst.mounted && !!verdictEl;
 }
 
-// Engine-only stand-in verdict, the server's line for the best score; null clears it.
+function renderEngineVerdict() {
+  const text = [engineVerdict, engineBestMove].filter(Boolean).join(" ");
+  verdictEl.textContent = text ? text + VERDICT_SEP : "";
+}
+
+// Engine-only stand-in verdict, the server's line for the best score; null
+// (a new search) clears the best move too.
 export function setEngineVerdict(text) {
   if (!isAiEngineOnly()) return;
-  verdictEl.textContent = text ? text + VERDICT_SEP : "";
+  engineVerdict = text;
+  if (text === null) engineBestMove = null;
+  renderEngineVerdict();
+}
+
+// Engine-only stand-in best move, next to the verdict.
+export function setEngineBestMove(san, side) {
+  if (!isAiEngineOnly() || !san) return;
+  engineBestMove = `The best move for ${SIDE_LABEL[side]} is ${san}.`;
+  renderEngineVerdict();
 }
 
 // The actual scroller is the inner .play-ai-scroll wrapper; the

@@ -963,7 +963,7 @@ function applyEngineInfo(ctx, evt) {
   if (rank !== BEST_RANK) return;
   if (squares) {
     ctx.bestSquares = squares;
-    ctx.onBestMove?.(firstSanMove(evt.payload.pv?.[0]));
+    ctx.onBestMove?.(firstSanMove(evt.payload.pv?.[0]), fenSide(evt.payload.fen ?? ctx.currentFen));
   }
   setEngineSectionEmpty(ctx, false);
   if (ctx.engineDepth && evt.payload.depth != null) {
@@ -1381,7 +1381,8 @@ export function mountGameView(container, opts = {}) {
     // (fen, uciMoves) => Promise<(opening|null)[]>: the book opening at each
     // position a played line reaches; see playLineWithOpenings.
     fetchLineOpenings = null,
-    // (san) => void: the best line's first move, each time its arrow is drawn.
+    // (san, side) => void: the best line's first move and who plays it, each
+    // time its arrow is drawn.
     onBestMove = null,
     // (verdict) => void: the server's one-line standing for the best line,
     // each time the gauge updates; null when a new search starts.
