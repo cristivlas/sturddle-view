@@ -523,14 +523,14 @@ async def test_round_cap_stops_runaway_loop():
 
     # Generate enough rounds to exceed the cap. Each round only has a
     # tool_use; no text. The runner should consume exactly the cap and
-    # stop.
+    # stop. Inputs differ: identical calls would end the turn sooner.
     from sturddle_view.play.ai_analysis import MAX_TOOL_ROUNDS
     rounds = [
         [ProviderChunk(
             kind="tool_use",
             tool_use_id=f"tu_{i}",
             tool_name="loop",
-            tool_input={},
+            tool_input={"n": i},
         )]
         for i in range(MAX_TOOL_ROUNDS + 5)
     ]
