@@ -2218,6 +2218,12 @@ _REPLACED_NOTE = (
     "{orig} has no play-out that held; {san}, the best move you played out, "
     "is the recommended move."
 )
+# An accepted book move, when the search prefers another by no clear margin.
+_BOOK_PEER_NOTE = (
+    "{best} is about as good as the book move {san}: present both on their "
+    "merits, {san} as the recommended move. The line in `line` is {best}'s, "
+    "yours to cite."
+)
 _WEAKER_NOTE = "A stronger move exists; present {san} as the practical choice."
 _BLUNDER_NOTE = "{orig} is a blunder; {san} is the recommended move."
 _FINAL_NOTE = " Checked at full depth and final."
@@ -2989,10 +2995,11 @@ def make_recommend_move_tool(
     live_provider: LiveProvider | None = None,
 ) -> AnalyzeTool:
     """Build the `recommend_move` async tool. Parses UCI/SAN. The turn's
-    book move (`book_move_provider`) is accepted as-is, no search, unless
-    the cache has refuted it: `{ok, uci, san, post_move_fen, book: True}`. Any other move must have been
-    played out (`play_out_record`; None skips the rule), and a side ahead
-    that recommends a repeating move is rejected before any search. A
+    book move (`book_move_provider`), unless the cache has refuted it, needs
+    no play-out: one default-depth check scores it against the engine's best
+    (see checked_book_move). Any other move must have been played out
+    (`play_out_record`; None skips the rule), and a side ahead that
+    recommends a repeating move is rejected before any search. A
     blunder (find_blunder, `game_provider` for a viewed game) is refuted in
     the cache and rejected, naming its refutation. Then two
     engine searches (free + candidate-restricted) at the requested depth;
@@ -3034,6 +3041,50 @@ def make_recommend_move_tool(
             _UCI_KEY: move.uci(), _SAN_KEY: board.san(move), **fields,
         }
 
+    async def checked_book_move(
+        board: chess.Board, move: chess.Move, fallback: bool, cancel_token: CancelToken,
+    ) -> dict:
+        """The book move with both scores, plus the engine's line when it
+        prefers another move. Rejected only when clearly worse (the play_out
+        margin: theory often trails by less); accepted unchecked when the
+        search fails or is cancelled."""
+        limit = chess.engine.Limit(depth=min(SEARCH_DEPTH, _max_depth(settings_provider)))
+        try:
+            searched = await _dominance_searches(
+                cache, engine_launcher, board, move, limit, bus=bus,
+                game_id=(game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK,
+                cancel_token=cancel_token, settings_provider=settings_provider,
+            )
+        except _SearchError as err:
+            log.warning("book move check failed: %s", err.detail)
+            searched = None
+        if searched is None:
+            return accepted(board, move, book=True)
+        best_info, cand_info = searched
+        fields = {
+            _DEPTH_KEY: limit.depth,
+            "candidate_score": _score_to_cp(cand_info.get(_SCORE_KEY)),
+            **_engine_best_fields(board, best_info),
+        }
+        san, best = board.san(move), _best_move(best_info)
+        caps = _caps(settings_provider)
+        if _is_dominated(move, best_info, cand_info, board.turn, caps.margin_cp):
+            if not fallback:
+                if play_out_record is not None:
+                    play_out_record.grant_idea()
+                reason = _STRONGER_EXISTS_REASON.format(
+                    san=fields.get(_ENGINE_BEST_KEY, _UNNAMED_STRONGER_MOVE),
+                )
+                return rejected(board, move, reason, **fields)
+            fields[_WEAKER_THAN_BEST_KEY] = True
+            fields[_NOTE_KEY] = _WEAKER_NOTE.format(san=san)
+        elif best is not None and best != move:
+            fields[_NOTE_KEY] = _BOOK_PEER_NOTE.format(best=board.san(best), san=san)
+            fields[LINE_KEY] = _numbered_san(
+                board, best_info[_PV_KEY][:PLIES_PER_MOVE * caps.max_moves],
+            )
+        return accepted(board, move, book=True, **fields)
+
     async def recommend_move(input_: dict, *, cancel_token: CancelToken) -> dict:
         cache.take_check()
         result = await recommend(input_, cancel_token=cancel_token)
@@ -3051,17 +3102,16 @@ def make_recommend_move_tool(
         parsed, kind, detail = _parse_move_or_error(board, _strip_move_prefix(raw))
         if parsed is None:
             return _move_error(board, raw, kind, detail)
-        # Theory needs no dominance check: the book move ships unsearched.
+        fallback = (fallback_provider is not None and fallback_provider()) or (
+            play_out_record is not None and play_out_record.grant_spent
+        )
         if (
             book_move_provider is not None
             and parsed.uci() == book_move_provider()
             and cache.refuted(board, parsed) is None
         ):
-            return accepted(board, parsed, book=True)
+            return await checked_book_move(board, parsed, fallback, cancel_token)
 
-        fallback = (fallback_provider is not None and fallback_provider()) or (
-            play_out_record is not None and play_out_record.grant_spent
-        )
         notes: list[str] = []
         model_pick = parsed
         swap_line: str | None = None

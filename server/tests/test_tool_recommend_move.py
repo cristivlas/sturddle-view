@@ -228,27 +228,32 @@ async def test_shared_cache_makes_free_best_stable_across_calls(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_book_move_accepted_without_search(monkeypatch):
-    # The turn's book move is theory: accepted as-is, neither dominance
-    # search runs. Any other move still gets both.
-    searches = []
-
-    async def fake_search(engine_launcher, board, limit, **kw):
-        searches.append(limit.depth)
-        return {"depth": limit.depth, "score": None, "pv": []}, False
-
-    monkeypatch.setattr(tools_engine, "_run_one_search", fake_search)
+@pytest.mark.parametrize("best, best_cp, book_cp, n_searches, ok", [
+    ("e2e4", 30, 30, 1, True),   # the engine agrees: one search
+    ("d2d4", 60, 20, 2, True),   # past the usual margin, not clearly worse
+    ("d2d4", 100, 20, 2, False),
+])
+async def test_book_move_scored_against_engine_best(
+    monkeypatch, best, best_cp, book_cp, n_searches, ok,
+):
+    searches: list = []
+    monkeypatch.setattr(
+        tools_engine, "_run_one_search", _scripted_search(best, best_cp, book_cp, searches),
+    )
     board = chess.Board()
     tool = tools_engine.make_recommend_move_tool(
         lambda: None, bus=EventBus(), board_provider=lambda: board,
         book_move_provider=lambda: "e2e4",
     )
     out = await tool({"move": "e4"}, cancel_token=CancelToken())
-    assert out["ok"] is True and out["uci"] == "e2e4" and out["book"] is True
-    assert searches == []
-    out = await tool({"move": "d4"}, cancel_token=CancelToken())
-    assert out["ok"] is True and "book" not in out
-    assert len(searches) == 2
+    assert len(searches) == n_searches
+    assert out["engine_best"] == board.san(chess.Move.from_uci(best))
+    if ok:
+        assert out["ok"] is True and out["uci"] == "e2e4" and out["book"] is True
+        # the engine's own move comes with its line only when it differs
+        assert ("line" in out) is (best != "e2e4")
+    else:
+        assert out["error"] == "recommendation_rejected"
 
 
 @pytest.mark.asyncio
@@ -407,7 +412,7 @@ async def test_book_move_needs_no_play_out(monkeypatch):
     )
     out = await tool({"move": "d4"}, cancel_token=CancelToken())
     assert out.get("ok") is True and out["book"] is True, out
-    assert searches == []
+    assert len(searches) == 2
 
 
 @pytest.mark.asyncio

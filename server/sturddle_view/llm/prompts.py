@@ -539,19 +539,22 @@ OPENING_PHASE_GUIDANCE = (
 
 
 # Sent whenever the server found a book reply for the position, in place
-# of OPENING_PHASE_GUIDANCE: favor known theory over engine exploration; a
-# played move that departs from theory still gets the normal comparison.
+# of OPENING_PHASE_GUIDANCE: favor known theory, which recommend_move scores
+# against the engine's best in the same call; a played move that departs
+# from theory still gets the normal comparison.
 BOOK_REPLY_GUIDANCE = (
     "A known book reply for this position is given above -- real theory, "
     "safe to name in prose. Favor it over engine exploration: when "
     "recommending a move, pass that reply to `recommend_move` directly, "
-    "no `play_out`, `top_moves` comparison or `delegate` check first. When "
+    "no `play_out`, `top_moves` comparison or `delegate` check first: that "
+    "call compares it with the strongest move. When "
     "reviewing a played move that matches it, do the same; one that departs "
     "gets the "
     "normal comparison. Say it is the book move, naming the line when one "
     "is given, and add one sentence on the plan it carries; when moves are "
     "listed as also standard, name them as equally valid choices in one "
-    "more sentence. Skip `related_openings`."
+    "more sentence. If the book reply is rejected, choose a move the usual "
+    "way and say why the book move falls short. Skip `related_openings`."
 )
 
 

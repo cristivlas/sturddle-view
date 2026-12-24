@@ -2790,7 +2790,7 @@ class AIAnalysisCoordinator:
         book_alternatives: tuple[str, ...],
     ) -> dict | None:
         """The `ai_recommendation` payload for the turn's accepted pick. The
-        book move ships unsearched -- theory needs no engine check -- with
+        book move ships as is -- recommend_move already checked it -- with
         its siblings for the board (arrows for siblings of a pick the model
         rejected would mislead); any other pick goes through the verifier."""
         move = chess.Move.from_uci(uci)
