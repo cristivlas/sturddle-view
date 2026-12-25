@@ -124,7 +124,7 @@ async def test_prompt_example_runs():
 
     out = await execute_script(NARRATOR_EXAMPLE.split("\n", 1)[1], call_tool, _TOOLS)
     assert "error" not in out
-    assert moves == ["Rxh7", "Qh5+", "Qh3"]
+    assert moves == ["Rxh7", "Qh5+", "Qh3", "Rxh7"]
     assert out["result"]["ranked"][0] == ["Rxh7", "+M3"]
 
 

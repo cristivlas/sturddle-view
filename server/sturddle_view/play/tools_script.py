@@ -102,21 +102,24 @@ _REJECTION_HINTS = {
 }
 
 
-# chains, branches on replies the model foresaw, returns only the fields
+# chains, tries follow-ups until one is kept, returns only the fields
 # the model reads
 NARRATOR_EXAMPLE = """\
 Example:
 t = top_moves(moves=['Rxh7', 'Qh3', 'Bd3'])
 ranked = [[c['move_san'], c['score_text']] for c in get(t, 'candidates', [])]
-follow = {'Rxh7': {'Kxh7': 'Qh5+', 'Kf8': 'Qh6'}}
+follow = {'Rxh7': ['Qh5+', 'Qh6', 'Bd3'], 'Qh3': ['Rxh7', 'Qh6']}
 tried = []
 for c in get(t, 'candidates', [])[:2]:
     m = c['move_san']
     idea = m + ' attack'
     r = play_out(idea=idea, move=m)
-    nxt = get(get(follow, m, {}), get(r, 'reply'))
-    if nxt and not get(r, 'failed') and not get(r, 'error'):
-        r = play_out(idea=idea, move=nxt)
+    if not get(r, 'failed') and not get(r, 'error'):
+        for nxt in get(follow, m, []):
+            step = play_out(idea=idea, move=nxt)
+            if not get(step, 'failed') and not get(step, 'error'):
+                r = step
+                break
     after = get(r, 'eval_after', {})
     tried = tried + [{'line': get(r, 'line'), 'score': get(after, 'score_text'),
                       'failed': get(r, 'failed'), 'best': get(r, 'engine_best')}]

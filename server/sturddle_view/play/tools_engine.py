@@ -3471,10 +3471,9 @@ _PLAY_OUT_CARD = (
 _PLAY_OUT_SCRIPT_NOTE = (
     "One move per call, yours: the opponent's best reply comes back with "
     "the line so far. Steps of one idea may follow each other in one "
-    "script: write the follow-up to each reply you expect (a dict from "
-    "reply to your next move, keyed by the reply's SAN as returned, check "
-    "marks included: 'Kxh7', 'Kg8+'), and stop where the reply is one you "
-    "did not foresee. "
+    "script: list at most 3 follow-ups for each idea, best first, and try "
+    "them in order until one is kept, so a reply you did not foresee does "
+    "not end the script. "
     + _PLAY_OUT_KEPT
     + _PLAY_OUT_NAMED
 )
