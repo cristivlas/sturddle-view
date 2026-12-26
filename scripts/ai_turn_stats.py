@@ -23,7 +23,7 @@ import sys
 from _ai_turns import (
     MAIN, Turn, build_turn, dup_ids, instance_paths, live_instances, local, log_files, logs_between,
     new_nudges, parse_blocks, parse_log, provider_name, model_of, round_text, rounds, split_turns,
-    thinking_config, message_texts,
+    thinking_config, message_texts, script_calls, script_inner_ids,
 )
 
 
@@ -46,6 +46,13 @@ def print_turn(t: Turn, args, depth: int = 0) -> None:
     print(f"{pad}turn {local(t.start)}  {provider_name(t)} {model_of(t)}  mode={t.meta.get('mode')}{tag}")
     nudges = new_nudges(t)
     dups = dup_ids(t)
+    inner = script_calls(t)
+    inner_ids = script_inner_ids(inner)
+
+    def call_names(cs):
+        return ", ".join(("DUP " if c.get("tool_use_id") in dups else "") + c.get("tool_name", "?")
+                         + json.dumps(c.get("tool_input"), separators=(",", ":"))[:80] for c in cs)
+
     config = None
     for k in rounds(t):
         if k in t.requests and (cur := thinking_config(t.requests[k])) != config:
@@ -56,9 +63,8 @@ def print_turn(t: Turn, args, depth: int = 0) -> None:
         text = round_text(chunks, "text")
         n_think = sum(1 for c in chunks if c.get("kind") == "thinking")
         cut = " CUT" if any(c.get("kind") == "truncated" for c in chunks) else ""
-        calls = [c for c in chunks if c.get("kind") == "tool_use"]
-        names = ", ".join(("DUP " if c.get("tool_use_id") in dups else "") + c.get("tool_name", "?")
-                          + json.dumps(c.get("tool_input"), separators=(",", ":"))[:80] for c in calls)
+        calls = [c for c in chunks if c.get("kind") == "tool_use" and c.get("tool_use_id") not in inner_ids]
+        names = call_names(calls)
         for n in nudges.get(k, []):  # sent with this round's request
             print(f"{pad}       nudge: {n[:120]}")
         ts = local(t.request_ts.get(k))[11:]
@@ -68,6 +74,11 @@ def print_turn(t: Turn, args, depth: int = 0) -> None:
             print_round_msgs(t.requests.get(k, {}), pad)
         for c in calls:
             tid = c.get("tool_use_id")
+            if tid in inner:
+                print(f"{pad}       script: {call_names(inner[tid])}")
+                if args.results:
+                    for ic in inner[tid]:
+                        print(f"{pad}         -> {json.dumps(t.results.get(ic.get('tool_use_id'), '(no result)'))[:300]}")
             if args.results:
                 print(f"{pad}       -> {json.dumps(t.results.get(tid, '(no result)'))[:300]}")
             for child in t.children.get(tid, []):

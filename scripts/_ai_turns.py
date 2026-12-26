@@ -213,6 +213,34 @@ def tool_calls(t: Turn):
                 yield rnd, c
 
 
+SCRIPT_TOOL = "run_script"
+
+
+def script_ids(t: Turn) -> set[str]:
+    return {c.get("tool_use_id") for _, c in tool_calls(t) if c.get("tool_name") == SCRIPT_TOOL}
+
+
+def script_parent(c: dict, scripts: set[str]) -> str | None:
+    """the run_script call (of `scripts`) an inner call of its script
+    belongs to: inner ids are `<script id>.<n>`"""
+    parent, sep, n = (c.get("tool_use_id") or "").rpartition(".")
+    return parent if sep and n.isdigit() and parent in scripts else None
+
+
+def script_calls(t: Turn) -> dict[str, list[dict]]:
+    """run_script id -> its inner calls, in order"""
+    scripts = script_ids(t)
+    out: dict[str, list[dict]] = {}
+    for _, c in tool_calls(t):
+        if (parent := script_parent(c, scripts)) is not None:
+            out.setdefault(parent, []).append(c)
+    return out
+
+
+def script_inner_ids(scripts: dict[str, list[dict]]) -> set[str]:
+    return {c.get("tool_use_id") for cs in scripts.values() for c in cs}
+
+
 def call_sig(c: dict) -> str:
     return c.get("tool_name", "") + json.dumps(c.get("tool_input"), sort_keys=True)
 

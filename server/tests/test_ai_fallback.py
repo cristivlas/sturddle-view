@@ -20,8 +20,10 @@ from sturddle_view.llm import ProviderChunk, ScriptedProvider, ToolRegistry, Too
 from sturddle_view.play import tools_engine
 from sturddle_view.play.ai_analysis import (
     FALLBACK_ROUNDS_LEFT,
+    MAX_SAME_CALLS,
     AIAnalysisCoordinator,
     _FALLBACK_NUDGE,
+    _STALLED_NUDGE,
     _harness_text,
 )
 from sturddle_view.play.tools_engine import (
@@ -243,3 +245,105 @@ async def test_fallback_fires_on_a_later_round_once_something_is_played_out(monk
         if e.kind == "ai_tool_call_complete" and e.payload["tool_use_id"] == "rf"
     )
     assert accepted["ok"] is True and accepted["uci"] == "e2e4"
+
+
+@pytest.mark.asyncio
+async def test_one_failing_call_resent_falls_back_with_rounds_to_spare(monkeypatch):
+    # a model stuck resending one failing call is told to recommend now;
+    # a different failing call in between starts the count again
+    stuck = [_call(f"x{i}", "nope", code="r.get()") for i in range(MAX_SAME_CALLS)]
+    provider = _RecordingProvider(rounds=[
+        _call("p0", "play_out", idea="e4, aim d4", move="e4"),
+        stuck[0],
+        _call("y0", "nope", code="other"),
+        *stuck,
+        _call("r0", "recommend_move", move="e4"),           # fallback: no hold
+        [ProviderChunk(kind="text", text="1.e4 e5 holds the center; e4.")],
+    ])
+    coord, bus = _coordinator(monkeypatch, provider, PlayOutRecord(), played=[])
+    queue = await bus.subscribe()
+
+    await coord.run(
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=30,
+    )
+    events = await _drain(queue)
+
+    nudge_round = 3 + MAX_SAME_CALLS
+    nudged = provider.calls[nudge_round]
+    assert nudged["messages"][-1]["content"] == _harness_text(_STALLED_NUDGE)
+    assert nudged["force"] is True
+    assert all(_STALLED_NUDGE not in str(c["messages"]) for c in provider.calls[:nudge_round])
+    outputs = {
+        e.payload["tool_use_id"]: e.payload["output"]
+        for e in events if e.kind == "ai_tool_call_complete"
+    }
+    assert outputs["r0"]["ok"] is True and outputs["r0"]["uci"] == "e2e4"
+
+
+@pytest.mark.parametrize("played", [False, True])
+@pytest.mark.asyncio
+async def test_one_failing_call_resent_with_no_way_out_ends_the_turn(monkeypatch, played):
+    # nothing played out, or the fallback nudge ignored: the turn ends
+    # instead of looping to the round cap, and is not reported as the cap
+    # (raising it would not help)
+    opening = [_call("p0", "play_out", idea="e4, aim d4", move="e4")] if played else []
+    provider = _RecordingProvider(rounds=opening + [
+        _call(f"x{i}", "nope", code="r.get()") for i in range(20)
+    ])
+    coord, bus = _coordinator(monkeypatch, provider, PlayOutRecord(), played=[])
+    queue = await bus.subscribe()
+
+    await coord.run(
+        game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=20,
+    )
+    events = await _drain(queue)
+
+    # with a move played out, one more round: the nudged one
+    assert len(provider.calls) == len(opening) + MAX_SAME_CALLS + played
+    done = events[-1].payload
+    assert not done.get("round_cap") and done.get("no_response") is True
+
+
+async def _same(_input, *, cancel_token):
+    return {"verdict": None}
+
+
+@pytest.mark.asyncio
+async def test_one_call_resent_for_the_same_empty_answer_is_stuck(monkeypatch):
+    # no error, but nothing new either: the same call keeps coming back
+    # the same, as a script reading a failed call through get() does
+    provider = _RecordingProvider(rounds=[
+        _call("p0", "play_out", idea="e4, aim d4", move="e4"),
+        *[_call(f"x{i}", "same", code="r = 1") for i in range(MAX_SAME_CALLS)],
+        _call("r0", "recommend_move", move="e4"),
+        [ProviderChunk(kind="text", text="1.e4 e5 holds the center; e4.")],
+    ])
+    coord, bus = _coordinator(monkeypatch, provider, PlayOutRecord(), played=[])
+    coord._registry.register(
+        ToolSpec(name="same", description="same", input_schema={"type": "object"}), _same,
+    )
+    queue = await bus.subscribe()
+
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=30)
+    await _drain(queue)
+
+    nudged = provider.calls[1 + MAX_SAME_CALLS]
+    assert nudged["messages"][-1]["content"] == _harness_text(_STALLED_NUDGE)
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_pick_resent_is_not_stuck(monkeypatch):
+    # recommend_move rejections have their own nudge; resending one must
+    # not fall back early to a weaker played-out move
+    provider = _RecordingProvider(rounds=[
+        _call("p0", "play_out", idea="e4, aim d4", move="e4"),
+        *[_call(f"r{i}", "recommend_move", move="Nc3") for i in range(MAX_SAME_CALLS + 1)],
+        *[[ProviderChunk(kind="text", text="Done.")]] * 30,
+    ])
+    coord, bus = _coordinator(monkeypatch, provider, PlayOutRecord(), played=[])
+    queue = await bus.subscribe()
+
+    await coord.run(game_id="g", mode="coach", position_data=_TURN_CONTEXT, max_tool_rounds=30)
+    await _drain(queue)
+
+    assert all(_STALLED_NUDGE not in str(c["messages"]) for c in provider.calls)

@@ -106,6 +106,35 @@ TOOLS_FIRST_TIMELINESS_RULE = (
     "which compute what reasoning only guesses. The engine has the final word."
 )
 
+TOOLS_CALLS_RULE = (
+    "- Tools: a limited number of calls per turn -- spend them well. To weigh "
+    "several candidate moves, pass them together to `top_moves` in ONE call; "
+    "it searches each and ranks them best-first for the side to move, so you "
+    "compare a set without searching them one at a time. Calls sent together "
+    "all run, in order: batch only calls independent of each other."
+)
+_CODE_MODE_CALLS_LEAD = (
+    "- Tools: the run_script functions are called only from a script, "
+    "and a round trip costs far more than a line of code. Write "
+    "each script to carry an investigation as far as it can go without you: "
+)
+_CODE_MODE_CALLS_CLOSE = (
+    "never a whole result: everything returned is read again every round after."
+)
+_CODE_MODE_TOOLS_CALLS_RULE = (
+    _CODE_MODE_CALLS_LEAD
+    + "rank candidates with `top_moves` in one call, play the promising ones "
+    "out, and branch on what comes back (`reply`, `failed`, `drop_cp`) to "
+    "choose the next step. Return only the fields you will read (a move, "
+    "its line, its `score_text`), " + _CODE_MODE_CALLS_CLOSE
+)
+_CODE_MODE_VERIFIER_CALLS_RULE = (
+    _CODE_MODE_CALLS_LEAD
+    + "search the position after the move for the opponent's best reply, test "
+    "it and the other replies you would try, and stop at a refutation. Return "
+    "only the fields the verdict needs, " + _CODE_MODE_CALLS_CLOSE
+)
+
 _SHARED_RULES = f"""\
 - Notation: SAN. Prefix a move with its move number ("19.Ke2", "19...Qxa1") \
 whenever you name a specific past, current, or hypothetical move, so it is \
@@ -133,11 +162,7 @@ those deeper -- same `depth` across the candidates -- until one clearly \
 separates before you settle on it. Once a deeper search leaves one move \
 clearly ahead, stop searching: a swing between earlier depths is what the \
 deeper search settled, not a reason for another.
-- Tools: a limited number of calls per turn -- spend them well. To weigh \
-several candidate moves, pass them together to `top_moves` in ONE call; \
-it searches each and ranks them best-first for the side to move, so you \
-compare a set without searching them one at a time. Calls sent together \
-all run, in order: batch only calls independent of each other. Call tools only \
+{TOOLS_CALLS_RULE} Call tools only \
 through the structured tool channel; never write a tool name, args, result \
 field, or call-shaped syntax (e.g. `name(args)`) in prose. Prose that does \
 is withheld from the reader and must be rewritten.
@@ -188,11 +213,22 @@ _BOOK_REPLY_EXEMPTION = (
 # constants; the registry render fills them per read.
 RED_TEAM_STEP_SLOT = "{red_team_step}"
 RED_TEAM_WHEN_SLOT = "{red_team_when}"
+_RED_TEAM_SCRIPT_STEP_SLOT = "{red_team_script_step}"
+_NO_RED_TEAM_STEP = "Recommend the strongest survivor's"
 # slot -> (past, live)
 _RED_TEAM_FILLS = {
     RED_TEAM_STEP_SLOT: (
         "Red-team the strongest survivor's aim with `delegate`, then recommend its",
-        "Recommend the strongest survivor's",
+        _NO_RED_TEAM_STEP,
+    ),
+    _RED_TEAM_SCRIPT_STEP_SLOT: (
+        "Once you have read the replies, one more script red-teams the best "
+        "survivor with `delegate`, its aim a move that still works in its line, "
+        "and checks with `report_line` every other line your prose will cite, "
+        "so no later script is needed: a line `play_out` or the verdict "
+        "returned needs no check. A move is accepted only once it was itself "
+        "red-teamed. Then recommend that idea's",
+        _NO_RED_TEAM_STEP,
     ),
     RED_TEAM_WHEN_SLOT: (" before committing to its first move", ""),
 }
@@ -205,6 +241,28 @@ def render_red_team(text: str, live: bool) -> str:
     return text
 
 
+PLAY_OUT_STEP_RULE = (
+    "Play each out with `play_out`, one move at a time against the "
+    "opponent's best reply -- steps of different ideas can go in one round "
+    "-- and repair or drop an idea where it breaks. "
+)
+_CODE_MODE_PLAY_OUT_STEP_RULE = (
+    "Play each out with `play_out` in scripts, against the opponent's best "
+    "replies, and repair or drop an idea where it breaks (`failed`). "
+)
+# run_script on (code mode): the rules for calls one round at a time,
+# rewritten for scripts
+_NARRATOR_CODE_SWAPS = (
+    (TOOLS_CALLS_RULE, _CODE_MODE_TOOLS_CALLS_RULE),
+    (PLAY_OUT_STEP_RULE, _CODE_MODE_PLAY_OUT_STEP_RULE),
+    (RED_TEAM_STEP_SLOT, _RED_TEAM_SCRIPT_STEP_SLOT),
+)
+CODE_MODE_PROMPT_SWAPS: dict[PromptMode, tuple[tuple[str, str], ...]] = {
+    COACH_MODE: _NARRATOR_CODE_SWAPS,
+    COMMENTATOR_MODE: _NARRATOR_CODE_SWAPS,
+    VERIFIER_MODE: ((TOOLS_CALLS_RULE, _CODE_MODE_VERIFIER_CALLS_RULE),),
+}
+
 # The search the prose narrates: ideas played out against the engine, the
 # best-scoring survivor recommended.
 _IDEAS_WORKFLOW = (
@@ -215,9 +273,7 @@ _IDEAS_WORKFLOW = (
     "first when it has none; at least one idea must carry that plan out. "
     "Draw the rest from analogous openings and structures, adapted to this "
     "board, never quoted. "
-    "Play each out with `play_out`, one move at a time against the "
-    "opponent's best reply -- steps of different ideas can go in one round "
-    "-- and repair or drop an idea where it breaks. "
+    + PLAY_OUT_STEP_RULE +
     f"{RED_TEAM_STEP_SLOT} first move with a single `recommend_move`: the best-scoring move "
     "that survived its play-out wins. If the result names a stronger move "
     "(`engine_best`), play it out. Then explain the move: give "
@@ -328,6 +384,7 @@ def assemble_system_prompt(
     prompt_rules: str = "",
     position_data: str = "",
     prompt_swaps: Iterable[tuple[str, str]] = (),
+    tools_api: str = "",
 ) -> str:
     """Return the full system prompt for `mode`. When `tools` is given,
     a Tools: block is inserted between the preface and the rules,
@@ -336,7 +393,9 @@ def assemble_system_prompt(
     the system prompt, so the user message holds only the user's request
     (turn_request). `prompt_rules` (the provider's own) close the prompt,
     last read so best heeded; `prompt_swaps` (old, new) replace shared rules
-    with the provider's own versions."""
+    with the provider's own versions. `tools_api` (code mode: the functions
+    only a script can call) follows the Tools: block, and the rules and
+    workflow written for one call per round turn into script wording."""
     try:
         addendum = _ADDENDA[mode]
     except KeyError:
@@ -344,9 +403,15 @@ def assemble_system_prompt(
     parts = [SYSTEM_PROMPT_PREFACE]
     if tools:
         parts.append(_render_tools_block(tools))
+    if tools_api:
+        parts.append(tools_api)
     rules = _RULES[mode]
     for old, new in prompt_swaps:
         rules = rules.replace(old, new)
+    if tools_api:
+        for old, new in CODE_MODE_PROMPT_SWAPS[mode]:
+            rules = rules.replace(old, new)
+            addendum = addendum.replace(old, new)
     parts.append(rules.rstrip("\n"))
     parts.append(addendum.rstrip("\n"))
     if _force_inline_enabled():
@@ -474,19 +539,22 @@ OPENING_PHASE_GUIDANCE = (
 
 
 # Sent whenever the server found a book reply for the position, in place
-# of OPENING_PHASE_GUIDANCE: favor known theory over engine exploration; a
-# played move that departs from theory still gets the normal comparison.
+# of OPENING_PHASE_GUIDANCE: favor known theory, which recommend_move scores
+# against the engine's best in the same call; a played move that departs
+# from theory still gets the normal comparison.
 BOOK_REPLY_GUIDANCE = (
     "A known book reply for this position is given above -- real theory, "
     "safe to name in prose. Favor it over engine exploration: when "
     "recommending a move, pass that reply to `recommend_move` directly, "
-    "no `play_out`, `top_moves` comparison or `delegate` check first. When "
+    "no `play_out`, `top_moves` comparison or `delegate` check first: that "
+    "call compares it with the strongest move. When "
     "reviewing a played move that matches it, do the same; one that departs "
     "gets the "
     "normal comparison. Say it is the book move, naming the line when one "
     "is given, and add one sentence on the plan it carries; when moves are "
     "listed as also standard, name them as equally valid choices in one "
-    "more sentence. Skip `related_openings`."
+    "more sentence. If the book reply is rejected, choose a move the usual "
+    "way and say why the book move falls short. Skip `related_openings`."
 )
 
 

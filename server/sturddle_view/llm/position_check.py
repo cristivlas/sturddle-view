@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import functools
 import re
-from typing import Iterable
+from typing import Callable, Iterable
 
 import chess
 
@@ -1595,7 +1595,10 @@ def _flagged_surfaces(text: str, board: chess.Board) -> set[str]:
     return out
 
 
-def has_position_flags(text: str, before: chess.Board, after: chess.Board) -> bool:
+def has_position_flags(
+    text: str, before: chess.Board, after: chess.Board,
+    later: Iterable[chess.Board] = (), blank: Callable[[str], str] | None = None,
+) -> bool:
     """True if `text` names a genuine error, validating across the move
     boundary. A verifier verdict restates the move it evaluated (legal on
     `before`) and its replies (legal on `after`); a single board misfires on
@@ -1603,12 +1606,25 @@ def has_position_flags(text: str, before: chess.Board, after: chess.Board) -> bo
     NEITHER board -- a real illegality/falsehood, not a boundary artifact.
     "<SAN> is illegal" is such a claim; tool mentions are board-independent,
     so they flag regardless, as does calling the move under test (`after`'s
-    last move, legal on `before`) illegal, by name or naming no move."""
-    if find_tool_mentions(text) or mentions_illegality(_SAN_ILLEGAL_CLAIM_RE.sub(" ", text)):
+    last move, legal on `before`) illegal, by name or naming no move.
+    `later`: positions of the lines it cites, where a claim may hold too.
+    `blank` drops the moves exempt from the check; not the one a
+    "<SAN> is illegal" names, or the claim would name no move."""
+    prose = _SAN_ILLEGAL_CLAIM_RE.sub(" ", text)
+    if find_tool_mentions(text) or mentions_illegality(prose):
         return True
     if after.move_stack and any(
         _parse_san_real(before, m.group("token")) == after.move_stack[-1]
         for m in _SAN_ILLEGAL_CLAIM_RE.finditer(text)
     ):
         return True
-    return bool(_flagged_surfaces(text, before) & _flagged_surfaces(text, after))
+    if blank is not None:
+        text = ". ".join(
+            [blank(prose), *(m.group(0) for m in _SAN_ILLEGAL_CLAIM_RE.finditer(text))]
+        )
+    flagged = _flagged_surfaces(text, before)
+    for board in (after, *later):
+        if not flagged:
+            break
+        flagged &= _flagged_surfaces(text, board)
+    return bool(flagged)

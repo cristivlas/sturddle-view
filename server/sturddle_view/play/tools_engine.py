@@ -38,12 +38,13 @@ from ..config import (
 )
 from ..engines import multipv_cap
 from ..env_utils import env_float, env_int
-from ..error_detail import REASON_KEY
+from ..error_detail import ERROR_KEY, REASON_KEY
 from ..events import EVT_ENGINE_SEARCH_START, Event, EventBus
 from ..llm import ToolSpec
 from ..llm.cancel import CancelToken
 from ..llm.tool_progress import report_progress, skip_progress
 from ..llm.tools import (
+    DETAIL_KEY,
     INVALID_INPUT_ERROR,
     NO_LIVE_POSITION_ERROR,
     integer_prop,
@@ -353,14 +354,14 @@ _ANALYZE_GAME_ID_FALLBACK = "ai-analyze"
 # a move string. PGN-style continuation marks ('...d6', '23...Nf6') are
 # not SAN; the server strips them defensively (see _strip_move_prefix)
 # but the prompt steers models away to keep tool inputs clean.
-_MOVE_NOTATION_CONSTRAINT = (
+MOVE_NOTATION_CONSTRAINT = (
     " Use bare UCI or SAN -- no PGN continuation prefix "
     "('...d6' should be 'd6')."
 )
 _MOVE_ARG_DESCRIPTION = (
     "Move in UCI (e.g. 'g1f3', 'e7e8q') or SAN (e.g. "
     "'Nf3', 'O-O', 'exd5')."
-    + _MOVE_NOTATION_CONSTRAINT
+    + MOVE_NOTATION_CONSTRAINT
 )
 
 # Tool names -- single source of truth (the ToolSpecs below use them, and
@@ -403,6 +404,7 @@ _DEPTH_KEY = "depth"
 _PV_KEY = "pv"
 _LINES_KEY = "lines"
 _NODES_KEY = "nodes"
+_BESTMOVE_KEY = "bestmove"
 _SCORE_KEY = "score"
 _UCI_KEY = "uci"
 _SAN_KEY = "san"
@@ -430,13 +432,20 @@ _ENGINE_BEST_KEY = "engine_best"
 # top_moves ranks on this, then pops it before returning.
 _SORT_KEY = "_sort_key"
 _CANDIDATES_KEY = "candidates"
-# Public: delegate echoes move_uci; the verifier gate reads test_aim's
-# line and refuted flag.
+_ERRORS_KEY = "errors"
+_MOVE_SAN_KEY = "move_san"
+# Public: delegate echoes move_uci and names the refuting line; the verifier
+# gate reads test_aim's line and refuted flag.
 MOVE_UCI_KEY = "move_uci"
 LINE_KEY = "line"
 REFUTED_KEY = "refuted"
+REFUTATION_KEY = "refutation"
 SOUND_KEY = "sound"
 UNTESTED_KEY = "untested"
+_TRICKY_KEY = "tricky"
+_SETTLED_KEY = "settled"
+_WEAKER_AIM_KEY = "weaker_aim"
+_AIM_AT_KEY = "aim_at"
 
 # Error codes and details repeated across the tools. The move-parse codes
 # and the empty-move detail are public: `delegate` (ai_analysis) shares them.
@@ -452,6 +461,12 @@ _MOVES_EMPTY = "moves must be a non-empty list of strings"
 # Wire-shape ToolSpec describing this tool to the model. Lives next to
 # the implementation so prompt text + schema + behavior move together;
 # app.py only wires (spec, callable) into the registry.
+# a mate has no score_cp / score_pawns; score_text is always there
+_EVAL_FIELDS_SHAPE = f"{_SCORE_TEXT_KEY}, score_cp?, score_pawns?, mate?"
+
+
+_ENGINE_PICK_KEY = "engine_pick"
+
 TOP_MOVES_TOOL_SPEC = ToolSpec(
     name=TOP_MOVES_TOOL_NAME,
     description=(
@@ -467,7 +482,7 @@ TOP_MOVES_TOOL_SPEC = ToolSpec(
             _MOVES_KEY: string_list_prop(
                 "Candidate moves in UCI or SAN. Capped at "
                 f"{TOP_MOVES_MAX_N}; extras dropped."
-                + _MOVE_NOTATION_CONSTRAINT
+                + MOVE_NOTATION_CONSTRAINT
             ),
             _DEPTH_KEY: integer_prop(
                 "Per-candidate depth. Go deeper when candidates score "
@@ -475,6 +490,14 @@ TOP_MOVES_TOOL_SPEC = ToolSpec(
             ),
         },
         required=[_MOVES_KEY],
+    ),
+    returns=(
+        f"{{side_to_move, {FEN_KEY}, {_LIMITS_USED_KEY}: {{{_DEPTH_KEY}, {_NOTE_KEY}?}}, "
+        f"{_CANDIDATES_KEY}: [{{{_MOVE_SAN_KEY}, {MOVE_UCI_KEY}, "
+        f"{_EVAL_FIELDS_SHAPE}, {_DEPTH_KEY}?, {_ENGINE_PICK_KEY}?: True (the engine's own "
+        "move, added when you left it out)}] best-first for the side to move, "
+        f"scores white-POV; {_ERRORS_KEY}?: [{{{_MOVE_INPUT_KEY}, {ERROR_KEY}, {DETAIL_KEY}}}], "
+        f"{_TRUNCATED_KEY}?: True, {_CANCELLED_KEY}?: True}}"
     ),
 )
 
@@ -509,6 +532,8 @@ PIECE_AT_TOOL_SPEC = ToolSpec(
         required=[_SQUARE_KEY],
     ),
     card=_PIECE_AT_CARD,
+    script_note="",
+    returns=f"{{{_SQUARE_KEY}, {_PIECE_KEY}: {{type, color, symbol}} | None}}",
 )
 
 
@@ -530,6 +555,8 @@ VALIDATE_MOVE_TOOL_SPEC = ToolSpec(
         required=[MOVE_KEY],
     ),
     card=_VALIDATE_MOVE_CARD,
+    script_note="",
+    returns=f"{{legal: True, {_UCI_KEY}, {_SAN_KEY}}}",
 )
 
 
@@ -549,6 +576,12 @@ ANALYZE_TOOL_SPEC = ToolSpec(
             ),
         },
         required=[FEN_KEY],
+    ),
+    returns=(
+        f"{{{_EVAL_FIELDS_SHAPE}, {_DEPTH_KEY}?, {_PV_KEY}?: [uci], {_BESTMOVE_KEY}?: uci, "
+        f"{_NODES_KEY}?, {_LIMITS_USED_KEY}: {{{_DEPTH_KEY}, {_NOTE_KEY}?}}, "
+        f"{_CANCELLED_KEY}?: True}}, white-POV; asked for `{_LINES_KEY}`, also "
+        f"{_LINES_KEY}: [those eval fields per line], {_SETTLED_KEY}?: str, {_TRICKY_KEY}?: str"
     ),
 )
 
@@ -593,6 +626,7 @@ MATERIAL_TOOL_SPEC = ToolSpec(
         "only -- no values assigned: you judge the balance yourself."
     ),
     input_schema=_FEN_ONLY_SCHEMA,
+    returns=f"{{{SIDE_WHITE}: {{piece name: count}}, {SIDE_BLACK}: {{piece name: count}}}}",
 )
 
 
@@ -605,6 +639,7 @@ TACTICS_TOOL_SPEC = ToolSpec(
         "none to name. Pass a FEN."
     ),
     input_schema=_FEN_ONLY_SCHEMA,
+    returns=f"{{pins: [{{pinned, {_BY_KEY}, to}}], forks: [{{{_BY_KEY}, targets: [str]}}]}}",
 )
 
 
@@ -728,7 +763,7 @@ def _line_fields(board: chess.Board, info: chess.engine.InfoDict) -> dict:
     if info.get(_NODES_KEY) is not None:
         out[_NODES_KEY] = info[_NODES_KEY]
     if _PV_KEY in out:
-        out["bestmove"] = out[_PV_KEY][0]
+        out[_BESTMOVE_KEY] = out[_PV_KEY][0]
     return out
 
 
@@ -1783,7 +1818,7 @@ def _candidate_entry(board: chess.Board, move: chess.Move, info: chess.engine.In
     fields = _eval_fields(board, info)
     fields.pop(_PV_KEY, None)
     return {
-        MOVE_UCI_KEY: move.uci(), "move_san": board.san(move),
+        MOVE_UCI_KEY: move.uci(), _MOVE_SAN_KEY: board.san(move),
         **fields,
         _SORT_KEY: _stm_pov_sort_key(info.get(_SCORE_KEY), board.turn),
     }
@@ -1797,13 +1832,16 @@ def make_top_moves_tool(
     settings_provider: SettingsProvider | None = None,
     search_cache: SearchCache | None = None,
     multipv_max_provider: MultipvMaxProvider | None = None,
+    add_engine_best: bool = False,
 ) -> AnalyzeTool:
     """Deep-evaluate a model-supplied list of candidate moves. A MultiPV
     engine scores them in one root-restricted search; any candidate it
     leaves out (or every one, without MultiPV) gets its own. Illegal or
     unparseable moves come back as per-entry errors. Publishes one
     `engine_search_start` for the batch, then engine_info events.
-    `search_cache`: see make_analyze_tool."""
+    `add_engine_best`: past the live game, the engine's own move joins the
+    list, flagged `engine_pick` (a list without it sends the model down
+    weaker lines). `search_cache`: see make_analyze_tool."""
     cache = search_cache or SearchCache()
 
     async def top_moves(input_: dict, *, cancel_token: CancelToken) -> dict:
@@ -1845,6 +1883,19 @@ def make_top_moves_tool(
             settings_provider=settings_provider,
         )
         cancelled_any = False
+        engine_pick = None
+        if add_engine_best and parsed and not cache.is_live_root(board):
+            try:
+                root_info, cancelled_any = await cache.get_or_search(
+                    engine_launcher, board, limit, **search_kw,
+                )
+            except _SearchError as err:
+                return tool_error(err.kind, err.detail)
+            engine_pick = _best_move(root_info)
+            if engine_pick not in board.legal_moves:
+                engine_pick = None
+            elif engine_pick not in parsed:
+                parsed.append(engine_pick)
         batched: dict[chess.Move, chess.engine.InfoDict] = {}
         n_lines = min(len(parsed), _multipv_max(multipv_max_provider))
         if n_lines >= _MIN_LINES:
@@ -1886,6 +1937,8 @@ def make_top_moves_tool(
         entries = scored + scoreless
         for c in entries:
             c.pop(_SORT_KEY, None)
+            if engine_pick is not None and c[MOVE_UCI_KEY] == engine_pick.uci():
+                c[_ENGINE_PICK_KEY] = True
 
         out: dict = {
             "side_to_move": SIDE_WHITE if stm_is_white else SIDE_BLACK,
@@ -1894,7 +1947,7 @@ def make_top_moves_tool(
             _CANDIDATES_KEY: entries,
         }
         if errors:
-            out["errors"] = errors
+            out[_ERRORS_KEY] = errors
         if truncated:
             out[_TRUNCATED_KEY] = True
         if cancelled_any:
@@ -2032,7 +2085,7 @@ REPORT_LINE_TOOL_SPEC = ToolSpec(
             _MOVES_KEY: string_list_prop(
                 "The line's moves in UCI or SAN, in order. Capped at "
                 f"{REPORT_LINE_MAX_PLIES} plies."
-                + _MOVE_NOTATION_CONSTRAINT
+                + MOVE_NOTATION_CONSTRAINT
             ),
             _FROM_FEN_KEY: string_prop(
                 "Position the line starts from, or 'startpos'. Omit to "
@@ -2042,6 +2095,7 @@ REPORT_LINE_TOOL_SPEC = ToolSpec(
         required=[_MOVES_KEY],
     ),
     card=_REPORT_LINE_CARD,
+    returns=f"{{{_OK_KEY}: True, {_SAN_KEY}, fens: [str], end_fen, {_TRUNCATED_KEY}?: True}}",
 )
 
 
@@ -2164,6 +2218,12 @@ _REPLACED_NOTE = (
     "{orig} has no play-out that held; {san}, the best move you played out, "
     "is the recommended move."
 )
+# An accepted book move, when the search prefers another by no clear margin.
+_BOOK_PEER_NOTE = (
+    "{best} is about as good as the book move {san}: present both on their "
+    "merits, {san} as the recommended move. The line in `line` is {best}'s, "
+    "yours to cite."
+)
 _WEAKER_NOTE = "A stronger move exists; present {san} as the practical choice."
 _BLUNDER_NOTE = "{orig} is a blunder; {san} is the recommended move."
 _FINAL_NOTE = " Checked at full depth and final."
@@ -2176,7 +2236,6 @@ _CALM_CHECK = (
     "Calm position: {san} was the best move at every depth from {since} to "
     "{depth}, so the check stopped at depth {depth}."
 )
-_TRICKY_KEY = "tricky"
 _TRICKY_CHECK = "Tricky position: {why}, so the check did not stop calm."
 _TRICKY_FIELD = "Tricky position: {why}; the final check does not stop calm."
 _CALM_FIELD = (
@@ -2187,7 +2246,6 @@ _CALM_NOTE = (
     "{orig} falls short of {san}; {san} is the recommended move, from a check "
     "that stopped calm at depth {depth}, and final." + _LINE_NOTE
 )
-_SETTLED_KEY = "settled"
 _SETTLED_FIELD = (
     "The search stopped at depth {depth}: {san} is clearly the best move, "
     "settled as the pick."
@@ -2780,6 +2838,14 @@ class _IdeaLine:
     moves: list[chess.Move] = field(default_factory=list)
 
 
+SAN_CHECK_SUFFIX = "+#"
+
+
+def bare_san(san: str) -> str:
+    """`san` without its check or mate mark."""
+    return san.rstrip(SAN_CHECK_SUFFIX)
+
+
 def idea_key(idea: str) -> str:
     """An idea label's identity: case- and whitespace-insensitive."""
     return " ".join(idea.lower().split())
@@ -2797,11 +2863,22 @@ class PlayOutRecord:
 
     def clear(self) -> None:
         self._lines: dict[str, _IdeaLine] = {}
+        # idea -> what its kept first step returned
+        self._first_steps: dict[str, dict] = {}
         # First move -> the best eval after it (mover cp; None = scoreless).
         self._first_moves: dict[chess.Move, int | None] = {}
         # first moves whose step was kept (didn't fail): played out
         self._survivors: set[chess.Move] = set()
+        # first move -> later steps of its lines: bare SAN -> (UCI, kept)
+        self._steps: dict[chess.Move, dict[str, tuple[str, bool]]] = {}
         self._ideas: set[str] = set()
+        # the engine's own move at the live position, once a first step
+        # searched it
+        self.engine_best: chess.Move | None = None
+        # the red-team's answers: (move UCI, bare aim) -> what it returned
+        self.red_teams: dict[tuple[str, str], dict] = {}
+        # ideas that open with a first move already played out: no slot
+        self._branches: set[str] = set()
         # the turn's cap, read at turn start
         self._max_ideas = _caps(self._settings_provider).max_ideas
         self._idea_cap = self._max_ideas
@@ -2812,13 +2889,27 @@ class PlayOutRecord:
         played out."""
         return len(self._ideas) > self._max_ideas
 
-    def has_room(self, idea: str) -> bool:
-        """False when `idea` is new and the cap is reached."""
-        return idea_key(idea) in self._ideas or len(self._ideas) < self._idea_cap
+    def has_room(self, idea: str, first: chess.Move | None = None) -> bool:
+        """False when `idea` is new and the cap is reached, unless it opens
+        with `first`, a first move already played out."""
+        key = idea_key(idea)
+        return (
+            key in self._ideas or key in self._branches
+            or len(self._ideas) < self._idea_cap
+            or first in self._survivors
+        )
 
-    def admit(self, idea: str) -> None:
-        """Count `idea` in: called once its step has searched."""
-        self._ideas.add(idea_key(idea))
+    def admit(self, idea: str, first: chess.Move | None = None, *, free: bool = False) -> None:
+        """Count `idea` in: called once its step has searched. One that
+        opens with `first`, already played out, or a `free` one takes no
+        slot."""
+        key = idea_key(idea)
+        if key in self._branches:
+            return
+        if key not in self._ideas and (free or first in self._survivors):
+            self._branches.add(key)
+        else:
+            self._ideas.add(key)
 
     def grant_idea(self) -> None:
         """Room for one more new idea: a rejected recommendation must not trap."""
@@ -2828,6 +2919,13 @@ class PlayOutRecord:
         """The idea's kept line, or a fresh one at the live position."""
         kept = self._lines.get(idea_key(idea))
         return kept if kept is not None else _IdeaLine(live.copy())
+
+    def keep_first_step(self, idea: str, out: dict) -> None:
+        self._first_steps[idea_key(idea)] = dict(out)
+
+    def first_step(self, idea: str) -> dict | None:
+        """What `idea`'s kept first step returned."""
+        return self._first_steps.get(idea_key(idea))
 
     def keep(self, idea: str, line: _IdeaLine) -> None:
         self._lines[idea_key(idea)] = line
@@ -2842,6 +2940,22 @@ class PlayOutRecord:
 
     def played_out(self, move: chess.Move) -> bool:
         return move in self._survivors
+
+    def note_step(self, first: chess.Move, san: str, uci: str, *, held: bool) -> None:
+        """A later step of `first`'s line was kept, or failed."""
+        self._steps.setdefault(first, {})[bare_san(san)] = (uci, held)
+
+    def dropped(self, first: chess.Move, move: str) -> bool:
+        """True when `move` (SAN or UCI) failed as a later step of `first`'s line."""
+        move = bare_san(move)
+        return any(
+            not held and move in (san, uci)
+            for san, (uci, held) in self._steps.get(first, {}).items()
+        )
+
+    def kept(self, first: chess.Move) -> list[str]:
+        """The later steps (SAN) of `first`'s lines that were kept."""
+        return [san for san, (_uci, held) in self._steps.get(first, {}).items() if held]
 
     def tried(self, move: chess.Move) -> bool:
         """Played as a first step, kept or failed."""
@@ -2881,10 +2995,11 @@ def make_recommend_move_tool(
     live_provider: LiveProvider | None = None,
 ) -> AnalyzeTool:
     """Build the `recommend_move` async tool. Parses UCI/SAN. The turn's
-    book move (`book_move_provider`) is accepted as-is, no search, unless
-    the cache has refuted it: `{ok, uci, san, post_move_fen, book: True}`. Any other move must have been
-    played out (`play_out_record`; None skips the rule), and a side ahead
-    that recommends a repeating move is rejected before any search. A
+    book move (`book_move_provider`), unless the cache has refuted it, needs
+    no play-out: one default-depth check scores it against the engine's best
+    (see checked_book_move). Any other move must have been played out
+    (`play_out_record`; None skips the rule), and a side ahead that
+    recommends a repeating move is rejected before any search. A
     blunder (find_blunder, `game_provider` for a viewed game) is refuted in
     the cache and rejected, naming its refutation. Then two
     engine searches (free + candidate-restricted) at the requested depth;
@@ -2926,6 +3041,50 @@ def make_recommend_move_tool(
             _UCI_KEY: move.uci(), _SAN_KEY: board.san(move), **fields,
         }
 
+    async def checked_book_move(
+        board: chess.Board, move: chess.Move, fallback: bool, cancel_token: CancelToken,
+    ) -> dict:
+        """The book move with both scores, plus the engine's line when it
+        prefers another move. Rejected only when clearly worse (the play_out
+        margin: theory often trails by less); accepted unchecked when the
+        search fails or is cancelled."""
+        limit = chess.engine.Limit(depth=min(SEARCH_DEPTH, _max_depth(settings_provider)))
+        try:
+            searched = await _dominance_searches(
+                cache, engine_launcher, board, move, limit, bus=bus,
+                game_id=(game_id_provider() if game_id_provider else None) or _ANALYZE_GAME_ID_FALLBACK,
+                cancel_token=cancel_token, settings_provider=settings_provider,
+            )
+        except _SearchError as err:
+            log.warning("book move check failed: %s", err.detail)
+            searched = None
+        if searched is None:
+            return accepted(board, move, book=True)
+        best_info, cand_info = searched
+        fields = {
+            _DEPTH_KEY: limit.depth,
+            "candidate_score": _score_to_cp(cand_info.get(_SCORE_KEY)),
+            **_engine_best_fields(board, best_info),
+        }
+        san, best = board.san(move), _best_move(best_info)
+        caps = _caps(settings_provider)
+        if _is_dominated(move, best_info, cand_info, board.turn, caps.margin_cp):
+            if not fallback:
+                if play_out_record is not None:
+                    play_out_record.grant_idea()
+                reason = _STRONGER_EXISTS_REASON.format(
+                    san=fields.get(_ENGINE_BEST_KEY, _UNNAMED_STRONGER_MOVE),
+                )
+                return rejected(board, move, reason, **fields)
+            fields[_WEAKER_THAN_BEST_KEY] = True
+            fields[_NOTE_KEY] = _WEAKER_NOTE.format(san=san)
+        elif best is not None and best != move:
+            fields[_NOTE_KEY] = _BOOK_PEER_NOTE.format(best=board.san(best), san=san)
+            fields[LINE_KEY] = _numbered_san(
+                board, best_info[_PV_KEY][:PLIES_PER_MOVE * caps.max_moves],
+            )
+        return accepted(board, move, book=True, **fields)
+
     async def recommend_move(input_: dict, *, cancel_token: CancelToken) -> dict:
         cache.take_check()
         result = await recommend(input_, cancel_token=cancel_token)
@@ -2943,17 +3102,16 @@ def make_recommend_move_tool(
         parsed, kind, detail = _parse_move_or_error(board, _strip_move_prefix(raw))
         if parsed is None:
             return _move_error(board, raw, kind, detail)
-        # Theory needs no dominance check: the book move ships unsearched.
+        fallback = (fallback_provider is not None and fallback_provider()) or (
+            play_out_record is not None and play_out_record.grant_spent
+        )
         if (
             book_move_provider is not None
             and parsed.uci() == book_move_provider()
             and cache.refuted(board, parsed) is None
         ):
-            return accepted(board, parsed, book=True)
+            return await checked_book_move(board, parsed, fallback, cancel_token)
 
-        fallback = (fallback_provider is not None and fallback_provider()) or (
-            play_out_record is not None and play_out_record.grant_spent
-        )
         notes: list[str] = []
         model_pick = parsed
         swap_line: str | None = None
@@ -3275,15 +3433,49 @@ def make_recommend_move_tool(
     return recommend_move
 
 
+# what the model must read even when a script drops it, and its context
+_MUST_READ_KEYS = (
+    ERROR_KEY, _FAILED_KEY, _ERRORS_KEY, _TRUNCATED_KEY, _CANCELLED_KEY, _NOTE_KEY,
+    REFUTED_KEY, REFUTATION_KEY,
+)
+_MUST_READ_CONTEXT_KEYS = (
+    DETAIL_KEY, REASON_KEY, LINE_KEY, _LEGAL_MOVES_KEY, _PLY_KEY, _MOVE_INPUT_KEY,
+)
+
+
+def must_read(output: object) -> dict | None:
+    """The part of a result the model must read even when a script drops
+    it (an error, a failed step, a note such as a sacrifice's), with its
+    context; None when there is none."""
+    if not isinstance(output, dict) or not any(output.get(k) for k in _MUST_READ_KEYS):
+        return None
+    return {k: output[k] for k in (*_MUST_READ_KEYS, *_MUST_READ_CONTEXT_KEYS) if k in output}
+
+
+_PLAY_OUT_KEPT = (
+    "A failed move is not kept -- the "
+    "line stays where it was, so the next call with that idea tries "
+    "another move; a sacrifice, and the forcing moves after it, are kept "
+    "with a note instead. "
+)
+_PLAY_OUT_NAMED = "Every move of a returned line may be named in prose without `report_line`."
 _PLAY_OUT_CARD = (
     "One move per call, yours: the opponent's best reply comes back with "
     "the line so far. Read the reply before choosing the next move; stop "
-    "an idea by not calling it again. A failed move is not kept -- the "
-    "line stays where it was, so the next call with that idea tries "
-    "another move; a sacrifice, and the forcing moves after it, are kept "
-    "with a note instead. Steps of different ideas may go out together as parallel "
-    "calls, one step per idea. Every move of a returned line may be named "
-    "in prose without `report_line`."
+    "an idea by not calling it again. "
+    + _PLAY_OUT_KEPT
+    + "Steps of different ideas may go out together as parallel "
+    "calls, one step per idea. "
+    + _PLAY_OUT_NAMED
+)
+_PLAY_OUT_SCRIPT_NOTE = (
+    "One move per call, yours: the opponent's best reply comes back with "
+    "the line so far. Steps of one idea may follow each other in one "
+    "script: list at most 3 follow-ups for each idea, best first, and try "
+    "them in order until one is kept, so a reply you did not foresee does "
+    "not end the script. "
+    + _PLAY_OUT_KEPT
+    + _PLAY_OUT_NAMED
 )
 
 
@@ -3310,12 +3502,20 @@ PLAY_OUT_TOOL_SPEC = ToolSpec(
                 "The idea's label; the same label continues its line."
             ),
             MOVE_KEY: string_prop(
-                "Your next move in the idea, UCI or SAN." + _MOVE_NOTATION_CONSTRAINT
+                "Your next move in the idea, UCI or SAN." + MOVE_NOTATION_CONSTRAINT
             ),
         },
         required=[PLAY_OUT_IDEA_KEY, MOVE_KEY],
     ),
     card=_PLAY_OUT_CARD,
+    script_note=_PLAY_OUT_SCRIPT_NOTE,
+    returns=(
+        f"{{{PLAY_OUT_IDEA_KEY}, {MOVE_KEY}, {_REPLY_KEY}: str | None, {LINE_KEY}, "
+        f"{FEN_KEY}, {_EVAL_BEFORE_KEY}, {_EVAL_AFTER_KEY}, {_DROP_KEY}?: int (your "
+        "move's cost from your side; negative: it gained), "
+        f"{_ENGINE_BEST_KEY}?: str, {_FAILED_KEY}?: True, {REASON_KEY}?, {_NOTE_KEY}?}}; "
+        f"an eval is {{{_EVAL_FIELDS_SHAPE}}}, white-POV"
+    ),
 )
 
 
@@ -3406,8 +3606,16 @@ def make_play_out_tool(
     settings_provider: SettingsProvider | None = None,
     search_cache: SearchCache | None = None,
     situation_provider: SituationProvider | None = None,
+    replay_first_step: Callable[[], bool] | None = None,
+    code_mode: Callable[[], bool] | None = None,
 ) -> AnalyzeTool:
-    """Build the `play_out` async tool: one step of an idea per call. The
+    """Build the `play_out` async tool: one step of an idea per call.
+    `replay_first_step` (True in a code-mode turn): an idea's first move
+    sent again, as a script run again from the top does, gets its first
+    step back. `code_mode` (True in a code-mode turn): a new idea opening
+    with the engine's own move takes no slot, and a step that gives
+    material up and loses past the margin fails when it gives check or
+    comes later in an idea that did not open with a sacrifice. The
     eval before is a search of the line's position; the search after the
     model's move gives the eval after and, as its pv[0], the opponent's
     reply -- two searches per step (more for a step that would fail: see
@@ -3437,9 +3645,12 @@ def make_play_out_tool(
         raw = input_.get(MOVE_KEY)
         if not isinstance(raw, str) or not raw.strip():
             return tool_error(INVALID_INPUT_ERROR, MOVE_EMPTY_DETAIL)
-        if not record.has_room(idea):
-            return tool_error(_IDEA_LIMIT_ERROR, _IDEA_LIMIT_DETAIL)
         line = record.line(idea, board)
+        if replay_first_step is not None and replay_first_step() and line.moves and (
+            (kept := record.first_step(idea)) is not None
+            and parse_move_reporting(board, raw)[0] == line.moves[0]
+        ):
+            return dict(kept)
         if line.board.is_game_over():
             return tool_error(_LINE_OVER_ERROR, _LINE_OVER_DETAIL)
         caps = _caps(settings_provider)
@@ -3447,6 +3658,11 @@ def make_play_out_tool(
         if (len(line.moves) + 1) // PLIES_PER_MOVE >= caps.max_moves:
             return tool_error(_IDEA_DONE_ERROR, _IDEA_DONE_DETAIL.format(moves=caps.max_moves))
         move, kind, detail = parse_move_reporting(line.board, raw)
+        opening = move if move is not None and not line.moves else None
+        strict = code_mode is not None and code_mode()
+        free = strict and opening is not None and opening == record.engine_best
+        if not free and not record.has_room(idea, opening):
+            return tool_error(_IDEA_LIMIT_ERROR, _IDEA_LIMIT_DETAIL)
         if move is None:
             # a step kept without a reply leaves the line on the opponent's turn
             own_turn = line.board.turn == board.turn
@@ -3522,7 +3738,7 @@ def make_play_out_tool(
             return tool_error(err.kind, err.detail)
         if cancelled:
             return {_CANCELLED_KEY: True}
-        record.admit(idea)
+        record.admit(idea, opening, free=free)
 
         before = before_info.get(_SCORE_KEY)
         after_score = after_info.get(_SCORE_KEY)
@@ -3543,10 +3759,18 @@ def make_play_out_tool(
         }
         if (best := _engine_best_san(line.board, before_info)) is not None:
             out[_ENGINE_BEST_KEY] = best
+            if not line.moves:
+                record.engine_best = _best_move(before_info)
+
+        def note_step(*, held: bool) -> None:
+            if line.moves:
+                record.note_step(line.moves[0], out[MOVE_KEY], move.uci(), held=held)
+
         if refuted is not None:
             out[_FAILED_KEY] = True
             out[REASON_KEY] = _BLUNDER_REASON.format(line=refutation_san(line.board, refuted))
             out[FEN_KEY] = line.board.fen()
+            note_step(held=False)
             return out
         before_cp = _mover_cp(before, mover)
         drop = before_cp - after_cp if before_cp is not None and after_cp is not None else None
@@ -3575,19 +3799,26 @@ def make_play_out_tool(
         if drop is not None:
             out[_DROP_KEY] = drop
         if drop is not None and drop > caps.margin_cp:
-            # walking into mate is no sacrifice
-            if not sacrifice or _mate_sign(after_score, mover) < 0:
+            # walking into mate is no sacrifice; in code mode neither is a
+            # check the deeper search still finds losing, nor one inside a
+            # quiet idea
+            if not sacrifice or _mate_sign(after_score, mover) < 0 or (
+                strict and _is_sacrifice(line.board, move)
+                and (line.board.gives_check(move) or (bool(line.moves) and not opened))
+            ):
                 out[_FAILED_KEY] = True
                 out[REASON_KEY] = _STEP_FAILED_REASON.format(san=out[MOVE_KEY]) + (
                     "" if line.moves else _FIRST_STEP_FAILED_NOTE
                 )
                 out[FEN_KEY] = line.board.fen()
+                note_step(held=False)
                 return out
             out[_NOTE_KEY] = _SACRIFICE_UNPROVEN_NOTE.format(
                 depth=after_info.get(_DEPTH_KEY) or limit.depth,
             )
         if not line.moves:
             record.note_survivor(move)
+        note_step(held=True)
         if reply is not None:
             after.push(reply)
         record.keep(idea, _IdeaLine(after, line.moves + step))
@@ -3603,10 +3834,14 @@ def make_play_out_tool(
                     **search_kw,
                 )
             except _SearchError:
+                if not line.moves:
+                    record.keep_first_step(idea, out)
                 return out
             root_cp = _mover_cp(root_info.get(_SCORE_KEY), mover)
             if root_cp is not None and root_cp - after_cp <= caps.margin_cp:
                 out[_NOTE_KEY] = SACRIFICE_HOLDS_NOTE
+        if not line.moves:
+            record.keep_first_step(idea, out)
         return out
 
     return play_out
@@ -3620,6 +3855,8 @@ class AimTest:
     move: chess.Move
     aim: str
     replies: int = 0
+    # reply -> its result: the same reply again (SAN, then UCI) is free
+    tested: dict[chess.Move, dict] = field(default_factory=dict)
 
 
 # The in-flight delegate's AimTest, or None outside one.
@@ -3668,12 +3905,17 @@ TEST_AIM_TOOL_SPEC = ToolSpec(
         {
             _REPLY_KEY: string_prop(
                 "The opponent's reply to the move under test, UCI or SAN."
-                + _MOVE_NOTATION_CONSTRAINT
+                + MOVE_NOTATION_CONSTRAINT
             ),
         },
         required=[_REPLY_KEY],
     ),
     card=_TEST_AIM_CARD,
+    returns=(
+        f"{{{_REPLY_KEY}: SAN, {SOUND_KEY}?: bool, {LINE_KEY}?: SAN str, {REFUTED_KEY}?: bool, "
+        f"{_AIM_AT_KEY}?, {_WEAKER_AIM_KEY}?: True, {UNTESTED_KEY}?: True, {REASON_KEY}?, "
+        f"{_CANCELLED_KEY}?: True}}"
+    ),
 )
 
 
@@ -3691,13 +3933,11 @@ _AIM_FALLS_SHORT_REASON = (
     "forcing {aim} falls short of the line: its own moves are stronger, "
     "and the idea holds via them."
 )
-_WEAKER_AIM_KEY = "weaker_aim"
 _LINE_MATES_REASON = "the line mates: the idea wins outright, whatever the aim."
 _AIM_UNTESTED_REASON = (
     "untested: the line ends before the aim could become playable; try "
     "another reply."
 )
-_AIM_AT_KEY = "aim_at"
 
 
 @dataclass(slots=True)
@@ -3794,11 +4034,13 @@ def make_test_aim_tool(
         raw = input_.get(_REPLY_KEY)
         if not isinstance(raw, str) or not raw.strip():
             return tool_error(INVALID_INPUT_ERROR, _REPLY_EMPTY_DETAIL)
-        if test.replies >= VERIFIER_MAX_REPLIES:
-            return tool_error(_REPLIES_SPENT_ERROR, _REPLIES_SPENT_DETAIL)
         after = board.copy()
         after.push(test.move)
         reply, kind, detail = parse_move_reporting(after, raw)
+        if (tested := test.tested.get(reply)) is not None:
+            return tested
+        if test.replies >= VERIFIER_MAX_REPLIES:
+            return tool_error(_REPLIES_SPENT_ERROR, _REPLIES_SPENT_DETAIL)
         if reply is None:
             return {**tool_error(kind, detail), FEN_KEY: after.fen()}
         test.replies += 1
@@ -3821,7 +4063,8 @@ def make_test_aim_tool(
             best_info, reply_info = searched
             # the play_out depth is too shallow for the recommend margin
             if _is_dominated(reply, best_info, reply_info, after.turn, caps.margin_cp):
-                return {**out, SOUND_KEY: False, REASON_KEY: _UNSOUND_REASON}
+                test.tested[reply] = {**out, SOUND_KEY: False, REASON_KEY: _UNSOUND_REASON}
+                return test.tested[reply]
             node = after.copy()
             node.push(reply)
             pv = reply_info.get(_PV_KEY) or []
@@ -3864,6 +4107,7 @@ def make_test_aim_tool(
         elif falls_short:
             out[_WEAKER_AIM_KEY] = True
             out[REASON_KEY] = _AIM_FALLS_SHORT_REASON.format(aim=test.aim)
+        test.tested[reply] = out
         return out
 
     return test_aim

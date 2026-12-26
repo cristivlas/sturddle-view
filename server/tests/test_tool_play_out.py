@@ -62,11 +62,16 @@ _SCRIPT = {
 }
 
 
-def _tool(monkeypatch, board: chess.Board, record: PlayOutRecord, script=_SCRIPT, calls=None):
+def _tool(
+    monkeypatch, board: chess.Board, record: PlayOutRecord, script=_SCRIPT, calls=None,
+    **kw,
+):
     calls = [] if calls is None else calls
     monkeypatch.setattr(tools_engine, "_run_one_search", scripted_search(script, calls))
     bus = EventBus()
-    tool = make_play_out_tool(lambda: None, bus=bus, board_provider=lambda: board, record=record)
+    tool = make_play_out_tool(
+        lambda: None, bus=bus, board_provider=lambda: board, record=record, **kw,
+    )
     return tool, bus
 
 
@@ -377,3 +382,156 @@ async def test_other_ideas_get_no_note(monkeypatch):
     tool = _gift_tool(monkeypatch, _gift_situation())
     out = await _step(tool, "Nb3 develop", "Nb3")
     assert "note" not in out
+
+
+@pytest.mark.asyncio
+async def test_failed_later_step_is_no_aim(monkeypatch):
+    # a failed later step can't be the red-team's aim; a kept one can, an
+    # unproven sacrifice included (it takes the idea's slot: no other aim)
+    script = {
+        **_SCRIPT,
+        (epd_after("e4", "e5", "f3"), None): (100, ["d7d5"]),
+        (epd_after("e4", "e5", "Ba6"), None): (300, ["b7a6"]),
+    }
+    record = PlayOutRecord()
+    tool, _bus = _tool(monkeypatch, chess.Board(), record, script=script)
+    first = chess.Move.from_uci("e2e4")
+    await _step(tool, "e4 idea", "e4")
+    assert (await _step(tool, "e4 idea", "f3"))["failed"] is True
+    assert record.dropped(first, "f3")
+    gift = await _step(tool, "e4 idea", "Ba6")
+    assert "failed" not in gift and "gives material up" in gift["note"]
+    assert not record.dropped(first, "Ba6")
+    await _step(tool, "e4 two", "e4")
+    await _step(tool, "e4 two", "Nf3")
+    assert not record.dropped(first, "Nf3")
+
+
+@pytest.mark.parametrize("code_mode", [True, False])
+@pytest.mark.asyncio
+async def test_losing_check_sacrifice_fails_in_code_mode(monkeypatch, code_mode):
+    # engines see checks well: a check that gives material up and still
+    # loses at the deeper search is a blunder, not an unproven sacrifice
+    script = {**_gift_script(1), (epd_after("Bxh7+", start=_GIFT), None): (300, ["g8h7"])}
+    monkeypatch.setattr(tools_engine, "_run_one_search", scripted_search(script, []))
+    tool = make_play_out_tool(
+        lambda: None, bus=EventBus(), board_provider=lambda: _GIFT.copy(),
+        record=PlayOutRecord(), code_mode=lambda: code_mode,
+    )
+    out = await _step(tool, "Greek gift", "Bxh7+")
+    if code_mode:
+        assert out["failed"] is True
+    else:
+        assert "failed" not in out and "gives material up" in out["note"]
+
+
+@pytest.mark.asyncio
+async def test_quiet_first_move_sacrifice_is_still_kept_in_code_mode(monkeypatch):
+    # what the engine may not see yet: a sacrifice without check that opens
+    # the idea keeps its unproven note
+    start = chess.Board()
+    for san in ("e4", "e5"):
+        start.push_san(san)
+    script = {
+        (epd_after(start=start), None): (28, ["d2d4"]),
+        (epd_after("Ba6", start=start), None): (300, ["b7a6"]),
+    }
+    monkeypatch.setattr(tools_engine, "_run_one_search", scripted_search(script, []))
+    tool = make_play_out_tool(
+        lambda: None, bus=EventBus(), board_provider=lambda: start.copy(),
+        record=PlayOutRecord(), code_mode=lambda: True,
+    )
+    out = await _step(tool, "Ba6 gift", "Ba6")
+    assert "failed" not in out and "gives material up" in out["note"]
+
+
+@pytest.mark.parametrize("code_mode", [True, False])
+@pytest.mark.asyncio
+async def test_sacrifice_inside_a_quiet_idea_fails_in_code_mode(monkeypatch, code_mode):
+    # only an idea's first move may be a sacrifice: one later in a quiet
+    # idea that loses past the margin is a blunder
+    script = {**_SCRIPT, (epd_after("e4", "e5", "Ba6"), None): (300, ["b7a6"])}
+    record = PlayOutRecord()
+    tool, _bus = _tool(monkeypatch, chess.Board(), record, script=script, code_mode=lambda: code_mode)
+    await _step(tool, "e4 idea", "e4")
+    out = await _step(tool, "e4 idea", "Ba6")
+    if code_mode:
+        assert out["failed"] is True
+        assert record.dropped(chess.Move.from_uci("e2e4"), "Ba6")
+    else:
+        assert "failed" not in out and "gives material up" in out["note"]
+
+
+@pytest.mark.asyncio
+async def test_new_idea_from_a_played_out_move_uses_no_slot(monkeypatch):
+    # a fresh label on a first move already played out is a branch of that
+    # idea: it plays on at the cap, without spending the grant
+    script = {
+        **_SCRIPT,
+        (epd_after("c4"), None): (-30, ["e7e5"]),
+        (epd_after("e4", "e5", "d4"), None): (-20, ["e5d4"]),
+    }
+    record = PlayOutRecord()
+    tool, _bus = _tool(monkeypatch, chess.Board(), record, script=script)
+    for idea, move in list(zip(("a", "b", "c", "d"), ("e4", "d4", "f3", "c4")))[:MAX_IDEAS]:
+        assert "error" not in await _step(tool, idea, move)
+    assert "error" not in await _step(tool, "e4, aim d4", "e4")
+    assert "error" not in await _step(tool, "e4, aim d4", "d4")
+    assert not record.grant_spent
+    # a first move that failed is no branch
+    assert (await _step(tool, "f3 again", "f3"))["error"] == "idea_limit"
+
+
+@pytest.mark.parametrize("code_mode", [True, False])
+@pytest.mark.asyncio
+async def test_engines_move_plays_out_at_the_cap_in_code_mode(monkeypatch, code_mode):
+    # the move checks demand the engine's own move be played out: in code
+    # mode it takes no slot, so a full cap never traps it
+    script = {**_SCRIPT, (epd_after("c4"), None): (-30, ["e7e5"])}
+    record = PlayOutRecord()
+    tool, _bus = _tool(
+        monkeypatch, chess.Board(), record, script=script,
+        code_mode=lambda: code_mode,
+    )
+    for idea, move in list(zip(("a", "b", "c"), ("e4", "f3", "c4")))[:MAX_IDEAS]:
+        await _step(tool, idea, move)
+    assert record.engine_best == chess.Move.from_uci("d2d4")
+    out = await _step(tool, "d4, aim c4", "d4")
+    if not code_mode:
+        assert out["error"] == "idea_limit"
+        return
+    assert "error" not in out and not record.grant_spent
+    assert (await _step(tool, "Nf3 too", "Nf3"))["error"] == "idea_limit"
+
+
+@pytest.mark.asyncio
+async def test_first_step_notes_the_engines_move_at_the_root(monkeypatch):
+    # the red-team waits for it to be played out; later steps don't change it
+    record = PlayOutRecord()
+    tool, _bus = _tool(monkeypatch, chess.Board(), record)
+    await _step(tool, "e4, aim d4", "e4")
+    await _step(tool, "e4, aim d4", "Nf3")
+    assert record.engine_best == chess.Move.from_uci("d2d4")
+
+
+@pytest.mark.parametrize("code_mode", [True, False])
+@pytest.mark.asyncio
+async def test_idea_first_move_again_returns_its_first_step(monkeypatch, code_mode):
+    # code mode: a script run again from the top replays the idea's first
+    # move; it gets that step back, unsearched, and the line goes on as
+    # before. Out of code mode the move is played after the line, as ever.
+    calls: list = []
+    record = PlayOutRecord()
+    tool, _bus = _tool(
+        monkeypatch, chess.Board(), record, calls=calls,
+        replay_first_step=lambda: code_mode,
+    )
+    first = await _step(tool, "e4, aim d4", "e4")
+    searched = len(calls)
+    again = await _step(tool, "e4, aim d4", "e4")
+    if not code_mode:
+        assert again["error"] == "illegal_move"
+        return
+    assert again == first
+    assert len(calls) == searched
+    assert (await _step(tool, "e4, aim d4", "Nf3"))["line"] == "1.e4 e5 2.Nf3 Nc6"

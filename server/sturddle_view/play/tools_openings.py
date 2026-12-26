@@ -70,6 +70,7 @@ RELATED_OPENINGS_TOOL_SPEC = ToolSpec(
         ),
     }),
     card=_RELATED_OPENINGS_CARD,
+    returns="{count, openings: [{eco, name, pgn, ply}], family?}",
 )
 
 

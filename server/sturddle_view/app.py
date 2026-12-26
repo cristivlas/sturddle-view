@@ -127,6 +127,7 @@ from .play.tools_openings import (
     make_related_openings_tool,
 )
 from .play.tools_plan import PLAN_TOOL_SPEC, make_plan_tool
+from .play.tools_script import CODE_MODE_ENABLED
 from .recent_imports import RecentImports
 from .tournament.fastchess import FastchessRunner
 from .tournament.orchestrator import Orchestrator, wrap_event_for_bus
@@ -137,7 +138,7 @@ log = logging.getLogger(__name__)
 _UI_PATH = "/ui"
 _UI_ENTRY = f"{_UI_PATH}/"
 _AUTH_COOKIE_MAX_AGE_S = env_int(
-    "SV_AUTH_COOKIE_MAX_AGE_S", int(timedelta(weeks=1).total_seconds()), min_value=1,
+    "SV_AUTH_COOKIE_MAX_AGE_S", int(timedelta(days=30).total_seconds()), min_value=1,
 )
 # WebSocket close code 1012 "service restart".
 _WS_CLOSE_SERVICE_RESTART = 1012
@@ -642,6 +643,10 @@ def _setup_ai(app: FastAPI) -> None:
         coord = ai_coordinator(app.state)
         return coord.turn_fallback() if coord is not None else False
 
+    def _ai_code_mode() -> bool:
+        coord = ai_coordinator(app.state)
+        return coord.turn_code_mode() if coord is not None else False
+
     def _ai_aim_provider():
         coord = ai_coordinator(app.state)
         return coord.active_aim() if coord is not None else None
@@ -811,6 +816,8 @@ def _setup_ai(app: FastAPI) -> None:
             settings_provider=_ai_settings_provider,
             search_cache=ai_search_cache,
             situation_provider=_ai_situation_provider,
+            replay_first_step=_ai_code_mode,
+            code_mode=_ai_code_mode,
         ),
     )
     # top_moves: the narrator's one-call way to rank its candidate moves
@@ -826,6 +833,7 @@ def _setup_ai(app: FastAPI) -> None:
             settings_provider=_ai_settings_provider,
             search_cache=ai_search_cache,
             multipv_max_provider=_ai_multipv_max,
+            add_engine_best=True,
         ),
     )
     # report_line: structured grounding for the narrator -- pure legality
@@ -927,6 +935,7 @@ def _setup_ai(app: FastAPI) -> None:
         play_out_record=ai_play_out_record,
         turn_prep=_ai_turn_prep,
         cache_scope_provider=_ai_engine_scope,
+        code_mode=CODE_MODE_ENABLED,
     )
     # Register `delegate` last: it dispatches to the coordinator's verifier
     # sub-run, so the coordinator must exist first.
@@ -935,6 +944,7 @@ def _setup_ai(app: FastAPI) -> None:
         make_delegate_tool(
             app.state.ai_coordinator.delegate_runner(),
             board_provider=_ai_board_provider,
+            play_out_record=ai_play_out_record,
         ),
     )
 

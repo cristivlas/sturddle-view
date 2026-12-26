@@ -39,6 +39,17 @@ _DEFAULT_AI_VERIFIER_MAX_ROUNDS = 8
 # one move at a time. Env: SV_AI_MAX_RECOMMEND_FAILURES.
 _DEFAULT_AI_MAX_RECOMMEND_FAILURES = 2
 
+# Times in a row one tool call may be made for no progress (failing again,
+# or coming back the same) before the narrator is told to recommend now. Env: SV_AI_MAX_SAME_CALLS.
+_DEFAULT_AI_MAX_SAME_CALLS = 3
+
+# run_script budgets (code mode, SV_AI_CODE): tool calls per script, loop
+# steps, and the size any one value may reach (container items + string
+# chars). Env: SV_AI_CODE_MAX_CALLS, SV_AI_CODE_MAX_STEPS, SV_AI_CODE_MAX_SIZE.
+_DEFAULT_AI_CODE_MAX_CALLS = 16
+_DEFAULT_AI_CODE_MAX_STEPS = 200
+_DEFAULT_AI_CODE_MAX_SIZE = 50_000
+
 # Search-depth caps (no-env defaults). tools_engine imports these so the
 # Settings field default and the tool-level clamp share one literal.
 # ANALYZE_MAX_DEPTH clamps any tool's per-call depth; VERIFICATION_DEPTH is

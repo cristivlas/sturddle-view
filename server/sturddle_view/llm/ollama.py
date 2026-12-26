@@ -280,6 +280,8 @@ class _ThinkCloseWatch:
 
 class OllamaProvider(LLMProvider):
     provider_name = PROVIDER_OLLAMA
+    # small local models write scripts that don't run
+    code_mode = False
     # local models' long thinking doesn't pay off: lean on the tools
     prompt_swaps = ((TIMELINESS_RULE, TOOLS_FIRST_TIMELINESS_RULE),)
     # local models take the loop's nudges for the user talking

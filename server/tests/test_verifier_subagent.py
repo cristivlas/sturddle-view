@@ -56,6 +56,7 @@ from sturddle_view.play.ai_analysis import (
     make_delegate_tool,
 )
 from sturddle_view.llm.position_check import has_position_flags
+from sturddle_view.play.tools_engine import REFUTATION_KEY, PlayOutRecord
 
 
 # A distinctive phrase from VERIFIER_ADDENDUM, present only in the
@@ -1604,7 +1605,7 @@ async def test_two_delegates_each_get_their_own_parent_id():
         [_delegate_chunk("dA", "check e4")],               # narrator: delegate A
         [_search_chunk("vA")],                             # verifier A: search
         [ProviderChunk(kind="text", text="Holds: e4 sound.")],  # verifier A: verdict
-        [_delegate_chunk("dB", "check d4", move="d4")],    # narrator: delegate B
+        [_delegate_chunk("dB", "check d4", move="d4", aim="e4")],    # narrator: delegate B
         [_search_chunk("vB")],                             # verifier B: search
         [ProviderChunk(kind="text", text="Holds: d4 sound.")],  # verifier B: verdict
         [ProviderChunk(kind="text", text="done.")],        # narrator
@@ -1912,3 +1913,126 @@ def test_verdict_naming_the_aim_is_not_a_board_claim():
     verdict = "refuted. 24.Rxh7 Kxh7 25.Rh1+ Kg7 26.Bxg6 f6 leaves the aim Qh6+ unplayable."
     assert not has_position_flags(_without_line_moves(verdict, [], "Qh6+"), board, after)
     assert has_position_flags(_without_line_moves("holds: Qd8 wins.", [], "Qh6+"), board, after)
+
+
+@pytest.mark.parametrize("aim, error", [
+    ("e4", "aim_is_move"), ("1.e4", "aim_is_move"), ("e2e4", "aim_is_move"),
+    ("Nf3+", "aim_failed"), ("g1f3", "aim_failed"), ("Nf6", "aim_is_reply"),
+])
+@pytest.mark.asyncio
+async def test_delegate_rejects_an_aim_that_tests_nothing(aim, error):
+    # the move itself, an opponent's move, or a step play_out saw fail in
+    # the move's line; the error names the aims its line kept
+    async def never(_question, _move, _aim):
+        raise AssertionError("runner must not run on a useless aim")
+
+    board = chess.Board()
+    record = PlayOutRecord()
+    e4 = board.parse_san("e4")
+    record.note_step(e4, "Nf3", "g1f3", held=False)
+    record.note_step(e4, "Bc4", "f1c4", held=True)
+    delegate = make_delegate_tool(never, board_provider=(lambda: board), play_out_record=record)
+    out = await delegate(
+        {"move": "e4", "aim": aim, "question": "sound?"}, cancel_token=CancelToken(),
+    )
+    assert out["error"] == error
+    assert "Bc4" in out["detail"] and "Nf3" not in out["detail"].split(";")[-1]
+
+
+@pytest.mark.parametrize("refuted", [True, False])
+@pytest.mark.asyncio
+async def test_recommend_beside_an_unread_refutation_is_held(refuted):
+    # a pick sent in the same round as its red-team has not read the
+    # verdict: fine when the aim held, held once when it was refuted
+    async def delegate(_input, *, cancel_token):
+        out = {"move_uci": "e2e4", "verdict": "refuted." if refuted else "holds."}
+        return {**out, REFUTATION_KEY: "1.e4 e5"} if refuted else out
+
+    reg = ToolRegistry()
+    for name, fn in (("recommend_move", _stub_recommend), ("delegate", delegate)):
+        reg.register(ToolSpec(name=name, description=name, input_schema={"type": "object"}), fn)
+
+    def pick(tool_use_id):
+        return ProviderChunk(kind="tool_use", tool_use_id=tool_use_id,
+                             tool_name="recommend_move", tool_input={"move": "e4"})
+
+    provider = _RecordingScriptedProvider(rounds=[
+        [_delegate_chunk("d0", "does it hold?"), pick("r0")],
+        [pick("r1")] if refuted else [ProviderChunk(kind="text", text="e4 it is.")],
+        [ProviderChunk(kind="text", text="e4 it is.")],
+    ])
+    bus = EventBus()
+    queue = await bus.subscribe()
+    coord = AIAnalysisCoordinator(
+        bus, provider, registry=reg, board_provider=(lambda: chess.Board()),
+        recommend_verifier=_echo_verifier,
+    )
+
+    await coord.run(game_id="g", mode="commentator", position_data=_TURN_CONTEXT + "\n")
+    events = await _drain_until_done(queue)
+
+    held = [
+        e.payload["tool_use_id"] for e in events
+        if e.kind == "ai_tool_call_failed" and e.payload.get("error") == "verdict_unread"
+    ]
+    assert held == (["r0"] if refuted else [])
+    recs = [e for e in events if e.kind == "ai_recommendation"]
+    assert recs and recs[-1].payload.get("uci") == "e2e4"
+
+
+@pytest.mark.asyncio
+async def test_delegate_waits_for_the_engines_move_to_be_played_out():
+    # the engine prefers d4: red-teaming e4 first is wasted, since its pick
+    # would be rejected for d4 anyway
+    ran = []
+
+    async def runner(_question, move, _aim):
+        ran.append(move.uci())
+        return VerifierResult(verdict="holds.")
+
+    board = chess.Board()
+    record = PlayOutRecord()
+    record.engine_best = board.parse_san("d4")
+    delegate = make_delegate_tool(runner, board_provider=(lambda: board), play_out_record=record)
+
+    def ask(move):
+        return delegate({"move": move, "aim": "Nf3", "question": "q"}, cancel_token=CancelToken())
+
+    out = await ask("e4")
+    assert out["error"] == "stronger_untried" and "d4" in out["detail"]
+    assert not ran
+    await ask("d4")
+    record.note_survivor(board.parse_san("d4"))
+    await ask("e4")
+    assert ran == ["d2d4", "e2e4"]
+
+
+@pytest.mark.asyncio
+async def test_delegate_repeat_returns_the_first_answer():
+    # a red-team is an AI run of its own: the same move and aim asked
+    # again, however worded, gets the answer it already got
+    ran = []
+
+    async def runner(_question, move, aim):
+        ran.append((move.uci(), aim))
+        return VerifierResult(verdict="")
+
+    board = chess.Board()
+    delegate = make_delegate_tool(
+        runner, board_provider=(lambda: board), play_out_record=PlayOutRecord(),
+    )
+    first = await delegate({"move": "e4", "aim": "d4", "question": "a?"}, cancel_token=CancelToken())
+    again = await delegate({"move": "e2e4", "aim": "2.d4", "question": "b?"}, cancel_token=CancelToken())
+    assert again == first and ran == [("e2e4", "d4")]
+
+
+@pytest.mark.parametrize("aim", ["f3", "Nf3", "g1f3"])
+@pytest.mark.asyncio
+async def test_delegate_aim_on_the_moves_own_square_is_the_move(aim):
+    # 'f3' for Nf3 names where the move lands: it tests nothing
+    async def never(_question, _move, _aim):
+        raise AssertionError("runner must not run on the move itself")
+
+    delegate = make_delegate_tool(never, board_provider=(lambda: chess.Board()))
+    out = await delegate({"move": "Nf3", "aim": aim, "question": "q"}, cancel_token=CancelToken())
+    assert out["error"] == "aim_is_move"

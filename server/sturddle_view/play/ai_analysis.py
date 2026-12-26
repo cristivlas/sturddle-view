@@ -20,13 +20,14 @@ import logging
 import re
 import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field, fields
-from typing import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass, field, fields, replace
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Sequence
 
 import chess
 
 from ..config import (
     _DEFAULT_AI_MAX_RECOMMEND_FAILURES,
+    _DEFAULT_AI_MAX_SAME_CALLS,
     _DEFAULT_AI_MAX_TOOL_ROUNDS,
     _DEFAULT_AI_VERIFIER_MAX_ROUNDS,
 )
@@ -125,6 +126,7 @@ from .tools_engine import (
     RECOMMEND_MOVE_TOOL_NAME,
     FINAL_KEY,
     REPLACED_KEY,
+    REFUTATION_KEY,
     REFUTED_KEY,
     REPORT_LINE_TOOL_NAME,
     SOUND_KEY,
@@ -135,13 +137,26 @@ from .tools_engine import (
     VALIDATE_MOVE_TOOL_NAME,
     AimTest,
     PlayOutRecord,
+    SAN_CHECK_SUFFIX,
     SearchCache,
+    bare_san,
     idea_key,
     normalize_aim,
     parse_move_canonical,
     parse_move_reporting,
 )
 from .tools_openings import BookProvider
+from .tools_script import (
+    CODE_KEY,
+    NARRATOR_EXAMPLE,
+    SCRIPT_ONLY_DETAIL,
+    SCRIPT_TOOL_NAME,
+    SCRIPT_TOOL_SPEC,
+    VERIFIER_EXAMPLE,
+    execute_script,
+    script_api,
+    unreachable,
+)
 
 
 BoardProvider = Callable[[], chess.Board | None]
@@ -175,6 +190,12 @@ SEMANTIC_CHECK_ENABLED = env_bool("SV_AI_SEMANTIC_CHECK", True)
 # model to play out a new idea instead of retrying.
 MAX_RECOMMEND_FAILURES = env_int(
     "SV_AI_MAX_RECOMMEND_FAILURES", _DEFAULT_AI_MAX_RECOMMEND_FAILURES
+)
+
+# One call made this many times in a row for no progress: the narrator
+# falls back as it does out of rounds.
+MAX_SAME_CALLS = env_int(
+    "SV_AI_MAX_SAME_CALLS", _DEFAULT_AI_MAX_SAME_CALLS, min_value=2,
 )
 
 # Rounds left when a narrator still without a pick is told to recommend now
@@ -321,10 +342,13 @@ _ONE_PICK_PER_ROUND_DETAIL = (
 
 # Injected once, FALLBACK_ROUNDS_LEFT rounds before the cap, when nothing
 # was accepted yet but something was played out.
-_FALLBACK_NUDGE = (
-    "Rounds are nearly spent: call `recommend_move` now with the best "
-    "move you played out." + _NO_ACK_CLAUSE
+_RECOMMEND_NOW = (
+    "call `recommend_move` now with the best move you played out." + _NO_ACK_CLAUSE
 )
+_FALLBACK_NUDGE = "Rounds are nearly spent: " + _RECOMMEND_NOW
+# the same fallback, rounds to spare: one call made MAX_SAME_CALLS times
+# for no progress
+_STALLED_NUDGE = "The same call keeps coming back with nothing new: " + _RECOMMEND_NOW
 
 # Consecutive rounds that stopped at the output-token cap with no tool call:
 # the first is asked to act; the second falls back (as at the round cap)
@@ -334,10 +358,7 @@ _TRUNCATED_NUDGE = (
     "Your reply ran out of output tokens before you acted. Think less and "
     "act now: make the next tool call, or give your answer."
 )
-_TRUNCATED_FALLBACK_NUDGE = (
-    "Your reply ran out of output tokens again: call `recommend_move` now "
-    "with the best move you played out." + _NO_ACK_CLAUSE
-)
+_TRUNCATED_FALLBACK_NUDGE = "Your reply ran out of output tokens again: " + _RECOMMEND_NOW
 
 # One-shot, both narrator modes: the model accepted a move it never
 # red-teamed. Hold the accept and ask for a delegate check of its aim;
@@ -347,6 +368,39 @@ _RED_TEAM_FIRST_NUDGE = (
     "Before settling, hand this move and its aim to `delegate` to "
     "red-team it, then recommend it again." + _NO_ACK_CLAUSE
 )
+
+# One-shot per move: a pick sent in the round that refuted its aim has not
+# read the verdict.
+_VERDICT_UNREAD_ERROR = "verdict_unread"
+_VERDICT_UNREAD_NUDGE = (
+    "The red-team refuted this move's aim in this same step. Read its "
+    "verdict, then recommend this move again or another." + _NO_ACK_CLAUSE
+)
+
+
+def _count_same_call(st: "_LoopState", call: ProviderChunk, output: dict) -> None:
+    """Count `call` in when it repeats the call before it and failed again
+    or came back the same: no progress. recommend_move has its own
+    escalation and never counts."""
+    def dump(value: Any) -> str:
+        return json.dumps(value, sort_keys=True, default=str)
+
+    key = dump([call.tool_name, call.tool_input])
+    out = dump(output)
+    failed = isinstance(output, dict) and bool(output.get(ERROR_KEY))
+    repeat = (
+        st.last_top_call is not None and st.last_top_call[0] == key
+        and (failed or st.last_top_call[1] == out)
+    )
+    counts = call.tool_name != RECOMMEND_MOVE_TOOL_NAME
+    st.same_calls = (st.same_calls + 1 if repeat else 1) if counts else 0
+    st.last_top_call = (key, out)
+
+
+def _held(output: dict, error: str, reason: str) -> dict:
+    """An accepted recommend_move `output`, turned into a hold."""
+    return {**{k: v for k, v in output.items() if k != "ok"}, ERROR_KEY: error, REASON_KEY: reason}
+
 
 # Verifier completeness nudge: a verdict before any sound test_aim.
 # One-shot per sub-run; a repeat untested verdict is dropped
@@ -414,8 +468,6 @@ _AIM_INVALID_DETAIL = "aim must be one move in SAN, e.g. 'd4'"
 # Set on a withheld refutation no test_aim backed: the aim survived the
 # adversarial check, so it satisfies the red-team hold like a verdict does.
 MOVE_SURVIVED_KEY = "move_survived"
-# Delegate result key: the refuting line a "refuted" verdict rests on.
-_REFUTATION_KEY = "refutation"
 
 
 def _verdict_kind(verdict: str) -> str | None:
@@ -441,6 +493,43 @@ _DELEGATE_TOOL_CARD = (
     "justify the move from its played-out line, or drop the idea. The move "
     "itself still stands if the final check passes it."
 )
+
+_DELEGATE_SCRIPT_NOTE = (
+    _DELEGATE_TOOL_CARD
+    + " One call per script. The aim is a move `play_out` kept in the "
+    "idea's line, after the move under test: never the move under test "
+    "itself, never an opponent's move; one that `failed` there is "
+    "rejected. A script that plays "
+    "the aim out takes it from that result, never a literal picked before "
+    "the reply. Return its `verdict`."
+)
+_AIM_FAILED_ERROR = "aim_failed"
+_AIM_FAILED_DETAIL = "{aim} failed when this line was played out"
+_AIM_IS_MOVE_ERROR = "aim_is_move"
+_AIM_IS_MOVE_DETAIL = "the aim is a later move of the idea, not the move under test"
+_AIM_IS_REPLY_ERROR = "aim_is_reply"
+_AIM_IS_REPLY_DETAIL = (
+    "{aim} is the opponent's move: the aim is a later move of the side that plays {move}"
+)
+# closes both: what to aim at instead
+_AIM_KEPT_HINT = "; moves its line kept: {kept}"
+_AIM_NONE_KEPT_HINT = "; play the idea on with `play_out` to find one"
+
+
+def _aim_error(
+    error: str, detail: str, record: PlayOutRecord | None, move: chess.Move,
+) -> dict:
+    kept = record.kept(move) if record is not None else []
+    hint = _AIM_KEPT_HINT.format(kept=", ".join(kept)) if kept else _AIM_NONE_KEPT_HINT
+    return tool_error(error, detail + hint)
+# the engine prefers another move nobody played out: a pick of this one
+# would be rejected for it, so its red-team would be wasted
+_STRONGER_UNTRIED_ERROR = "stronger_untried"
+_STRONGER_UNTRIED_DETAIL = (
+    "the engine prefers {best}: play it out with `play_out` before red-teaming {move}"
+)
+_ONE_RED_TEAM_ERROR = "one_red_team_per_script"
+_ONE_RED_TEAM_DETAIL = f"one `{_DELEGATE_TOOL_NAME}` call per script; use the verdict you have"
 
 
 # Prefixed to the delegated question so the verifier knows the exact
@@ -475,6 +564,8 @@ DELEGATE_TOOL_SPEC = ToolSpec(
         required=[MOVE_KEY, AIM_KEY, _QUESTION_ARG_KEY],
     ),
     card=_DELEGATE_TOOL_CARD,
+    returns=f"{{{MOVE_UCI_KEY}, {_VERDICT_KEY}: 'holds ...' or 'refuted ...', {REFUTATION_KEY}?: line}}",
+    script_note=_DELEGATE_SCRIPT_NOTE,
 )
 
 
@@ -482,7 +573,6 @@ DELEGATE_TOOL_SPEC = ToolSpec(
 _PROSE_MOVE_NUMBER = rf"(?<![\d.]){MOVE_NUMBER_PATTERN}\s*"
 _LINE_MOVE_NUMBER_RE = re.compile(MOVE_NUMBER_PATTERN)
 _BARE_SQUARE_RE = re.compile(r"[a-h][1-8]")
-_SAN_CHECK_SUFFIX = "+#"
 # A move named in a delegated aim (a pawn push reads as a bare square: left out).
 _AIM_MOVE_RE = re.compile(
     rf"(?<![\w-])(?:{SAN_CASTLE}|{SAN_PIECE_MOVE}|{SAN_PAWN_CAPTURE})(?![\w-])"
@@ -495,8 +585,24 @@ def _san_run_re(sans: Iterable[str], prefix: str) -> re.Pattern | None:
     if not alternation:
         return None
     return re.compile(
-        rf"{prefix}(?<![\w-])(?:{alternation})[{_SAN_CHECK_SUFFIX}]?(?![\w-])"
+        rf"{prefix}(?<![\w-])(?:{alternation})[{SAN_CHECK_SUFFIX}]?(?![\w-])"
     )
+
+
+def _line_sans(line: str) -> list[str]:
+    """The SAN moves of a numbered line, check marks dropped."""
+    return [bare_san(tok) for tok in _LINE_MOVE_NUMBER_RE.sub(" ", line).split()]
+
+
+def _line_boards(board: chess.Board, lines: Iterable[str]) -> list[chess.Board]:
+    """The positions along `lines`, each played from `board`."""
+    out = []
+    for line in lines:
+        at = board.copy()
+        for san in _line_sans(line):
+            at.push_san(san)
+            out.append(at.copy())
+    return out
 
 
 def _without_line_moves(text: str, lines: Iterable[str], aim: str = "") -> str:
@@ -510,12 +616,9 @@ def _without_line_moves(text: str, lines: Iterable[str], aim: str = "") -> str:
     of line moves ('29.Kh2 d5', the first move kept): alone, it may be a
     piece-on-square claim, which stays checked. The narrator's prose is
     checked the same way."""
-    tokens = [
-        [tok.rstrip(_SAN_CHECK_SUFFIX) for tok in _LINE_MOVE_NUMBER_RE.sub(" ", line).split()]
-        for line in lines
-    ]
+    tokens = [_line_sans(line) for line in lines]
     sans = {tok for toks in tokens for tok in toks[1:]} | {
-        m.group(0).rstrip(_SAN_CHECK_SUFFIX) for m in _AIM_MOVE_RE.finditer(aim)
+        bare_san(m.group(0)) for m in _AIM_MOVE_RE.finditer(aim)
     }
     pushes = {san for san in sans if _BARE_SQUARE_RE.fullmatch(san)}
     white = _san_run_re({tok for toks in tokens for tok in toks}, r"(?<![\d.])\d+\.(?!\.)\s*")
@@ -524,7 +627,7 @@ def _without_line_moves(text: str, lines: Iterable[str], aim: str = "") -> str:
         # left to the patterns below
         push = "|".join(re.escape(san) for san in pushes)
         text = re.sub(
-            rf"({white.pattern})\s+(?:{push})[{_SAN_CHECK_SUFFIX}]?(?![\w-])", r"\1 ", text,
+            rf"({white.pattern})\s+(?:{push})[{SAN_CHECK_SUFFIX}]?(?![\w-])", r"\1 ", text,
         )
     for pattern in (
         _san_run_re(sans - pushes, f"(?:{_PROSE_MOVE_NUMBER})?"),
@@ -538,12 +641,16 @@ def _without_line_moves(text: str, lines: Iterable[str], aim: str = "") -> str:
 def make_delegate_tool(
     runner: VerifierRunner,
     board_provider: BoardProvider,
+    play_out_record: PlayOutRecord | None = None,
 ) -> Callable:
     """Build the `delegate` tool. Parses `move` to canonical UCI against
     the live board and checks `aim` is shaped like one move, dispatches the
     narrator's question to a verifier sub-run, and echoes the canonical
     `move_uci` back. Malformed input returns a structured error so the
-    narrator can recover. A verdict that misstates the board (later moves
+    narrator can recover, and so does an aim that tests nothing (the move
+    itself, an opponent's move, a step `play_out_record` saw fail) or a move
+    whose engine pick nobody played out. The same move and aim asked again
+    get the first answer. A verdict that misstates the board (later moves
     of its test_aim lines exempt), a "refuted" no test_aim result in the
     sub-run backs, or a "holds" past one that refuted, is withheld; the
     refuting line rides along whenever there is one."""
@@ -567,45 +674,90 @@ def make_delegate_tool(
         move, kind, detail = parse_move_reporting(board, raw_move)
         if move is None:
             return {**tool_error(kind, detail), FEN_KEY: board.fen()}
-        result = await runner(
-            f"{_MOVE_UNDER_TEST_PREFIX} {board.san(move)}. {_AIM_PREFIX} {aim}. "
-            f"{question.strip()}",
-            move, aim,
-        )
-        verdict = result.verdict
-        if not verdict:
-            if result.round_cap:
-                return tool_error(_NO_VERDICT_ERROR, _NO_CONCLUSION_DETAIL)
-            return tool_error(_VERDICT_WITHHELD_ERROR, _UNUSABLE_REPLY_DETAIL)
-        # The verdict straddles the move under test: flag only claims wrong on
-        # both boards (replayed later moves exempt), and withhold it whole. Full
-        # stack on the copy keeps numbered history refs' replay free-pass.
-        after = board.copy()
-        after.push(move)
-        if has_position_flags(_without_line_moves(verdict, result.lines, aim), board, after):
-            log.info("delegate verdict misstates the board; withheld: %r", verdict)
-            return tool_error(_VERDICT_WITHHELD_ERROR, _FALSE_FACT_DETAIL)
-        out = {MOVE_UCI_KEY: move.uci(), _VERDICT_KEY: verdict}
-        refuted = _verdict_kind(verdict) == _VERDICT_REFUTED
-        # A refutation stands only on a test_aim that refuted the aim, and
-        # one such result settles it: "holds" past it is false.
-        if refuted and not result.refutations:
-            log.info("delegate refutation of %s not backed by test_aim; withheld", move.uci())
-            return {
-                **tool_error(_VERDICT_WITHHELD_ERROR, _UNCONFIRMED_REFUTATION_DETAIL),
-                MOVE_SURVIVED_KEY: True,
-            }
-        if not refuted and result.refutations:
-            log.info("delegate holds on %s past a refuting test_aim; withheld", move.uci())
-            return {
-                **tool_error(_VERDICT_WITHHELD_ERROR, _IGNORED_REFUTATION_DETAIL),
-                _REFUTATION_KEY: result.refutations[0],
-            }
-        if result.refutations:
-            out[_REFUTATION_KEY] = result.refutations[0]
-        return out
+        best = play_out_record.engine_best if play_out_record is not None else None
+        if (
+            best is not None and best != move and best in board.legal_moves
+            and not play_out_record.played_out(best)
+        ):
+            return tool_error(_STRONGER_UNTRIED_ERROR, _STRONGER_UNTRIED_DETAIL.format(
+                best=board.san(best), move=board.san(move),
+            ))
+        own = (bare_san(board.san(move)), move.uci(), chess.square_name(move.to_square))
+        if bare_san(aim) in own:
+            return _aim_error(_AIM_IS_MOVE_ERROR, _AIM_IS_MOVE_DETAIL, play_out_record, move)
+        if _is_reply(board, move, aim):
+            detail = _AIM_IS_REPLY_DETAIL.format(aim=aim, move=board.san(move))
+            return _aim_error(_AIM_IS_REPLY_ERROR, detail, play_out_record, move)
+        if play_out_record is not None and play_out_record.dropped(move, aim):
+            return _aim_error(
+                _AIM_FAILED_ERROR, _AIM_FAILED_DETAIL.format(aim=aim), play_out_record, move,
+            )
+        # a red-team is an AI run of its own: asked again, the same answer
+        asked = play_out_record.red_teams if play_out_record is not None else {}
+        key = (move.uci(), bare_san(aim))
+        if key not in asked:
+            result = await runner(
+                f"{_MOVE_UNDER_TEST_PREFIX} {board.san(move)}. {_AIM_PREFIX} {aim}. "
+                f"{question.strip()}",
+                move, aim,
+            )
+            asked[key] = _judged(board, move, aim, result)
+        return dict(asked[key])
 
     return delegate
+
+
+def _is_reply(board: chess.Board, move: chess.Move, aim: str) -> bool:
+    """`aim` is a move only the opponent can play right after `move`."""
+    after = board.copy(stack=False)
+    after.push(move)
+    flipped = after.copy(stack=False)
+    flipped.push(chess.Move.null())
+    return (
+        parse_move_reporting(after, aim)[0] is not None
+        and parse_move_reporting(flipped, aim)[0] is None
+    )
+
+
+def _judged(board: chess.Board, move: chess.Move, aim: str, result: VerifierResult) -> dict:
+    """The red-team's answer as the narrator reads it: the verdict, or why
+    it was withheld."""
+    verdict = result.verdict
+    if not verdict:
+        if result.round_cap:
+            return tool_error(_NO_VERDICT_ERROR, _NO_CONCLUSION_DETAIL)
+        return tool_error(_VERDICT_WITHHELD_ERROR, _UNUSABLE_REPLY_DETAIL)
+    # The verdict straddles the move under test and cites its tested lines:
+    # flag only claims wrong on every one of those boards (replayed later
+    # moves exempt), and withhold it whole. Full
+    # stack on the copy keeps numbered history refs' replay free-pass.
+    after = board.copy()
+    after.push(move)
+    if has_position_flags(
+        verdict, board, after, later=_line_boards(board, result.lines),
+        blank=lambda text: _without_line_moves(text, result.lines, aim),
+    ):
+        log.info("delegate verdict misstates the board; withheld: %r", verdict)
+        return tool_error(_VERDICT_WITHHELD_ERROR, _FALSE_FACT_DETAIL)
+    out = {MOVE_UCI_KEY: move.uci(), _VERDICT_KEY: verdict}
+    refuted = _verdict_kind(verdict) == _VERDICT_REFUTED
+    # A refutation stands only on a test_aim that refuted the aim, and
+    # one such result settles it: "holds" past it is false.
+    if refuted and not result.refutations:
+        log.info("delegate refutation of %s not backed by test_aim; withheld", move.uci())
+        return {
+            **tool_error(_VERDICT_WITHHELD_ERROR, _UNCONFIRMED_REFUTATION_DETAIL),
+            MOVE_SURVIVED_KEY: True,
+        }
+    if not refuted and result.refutations:
+        log.info("delegate holds on %s past a refuting test_aim; withheld", move.uci())
+        return {
+            **tool_error(_VERDICT_WITHHELD_ERROR, _IGNORED_REFUTATION_DETAIL),
+            REFUTATION_KEY: result.refutations[0],
+        }
+    if result.refutations:
+        out[REFUTATION_KEY] = result.refutations[0]
+    return out
 
 
 # Tool-arg normalizers for the dedup cache. Each maps (input, board) ->
@@ -869,7 +1021,7 @@ _REPLAYED_LINE_KEYS = {
     # a move recommend_move put in place of the model's comes with its line
     RECOMMEND_MOVE_TOOL_NAME: LINE_KEY,
     TEST_AIM_TOOL_NAME: LINE_KEY,
-    _DELEGATE_TOOL_NAME: _REFUTATION_KEY,
+    _DELEGATE_TOOL_NAME: REFUTATION_KEY,
 }
 
 
@@ -909,6 +1061,15 @@ def _inject_nudge(
     model that went silent after its accepting call."""
     messages.append(_assistant_message(round_chunks))
     messages.append(_harness_message(content))
+
+
+# a tool event's row nests under this call's (client)
+_PARENT_ID_KEY = "parent_tool_use_id"
+
+
+def _nest_under(event: Event, parent_id: str | None) -> None:
+    # setdefault: a progress step already names its own parent
+    event.payload.setdefault(_PARENT_ID_KEY, parent_id)
 
 
 def _harness_text(content: str) -> str:
@@ -984,7 +1145,7 @@ class _LoopConfig:
     # True only for the narrator loop -- enables recommend_move tracking
     # so the end-of-turn verifier fires on the chosen move.
     track_recommend: bool = False
-    # Hold the first accepted recommend_move until a delegate verdict ran
+    # Hold the first accepted recommend_move until a delegate verdict on it ran
     # this turn. Only set when `delegate` is actually registered, and off in
     # a live game.
     enforce_red_team: bool = False
@@ -1010,6 +1171,9 @@ class _LoopConfig:
     # Verifier: a verdict counts only after a sound reply's test_aim -- the
     # aim is judged on the board, not from intuition.
     require_aim_test: bool = False
+    # code mode: every tool of the run, for a run_script's calls; `registry`
+    # holds what the model calls directly
+    script_registry: ToolRegistry | None = None
 
 
 @dataclass(slots=True)
@@ -1059,11 +1223,17 @@ class _LoopState:
     # idea. Reset by an accepted recommend or a play_out call.
     consecutive_recommend_failures: int = 0
     recommend_failure_nudge_armed: bool = True
-    # True once a delegate call returned a verdict this turn. Gates the
-    # red-team hold: the first accepted recommend_move without one is
+    # Moves (UCI) a delegate call returned a verdict on this turn. Gates the
+    # red-team hold: the first accepted recommend_move of another move is
     # held so the pick survives an adversarial check before it ships.
-    red_teamed: bool = False
+    red_teamed: set[str] = field(default_factory=set)
+    # the last top-level call and its output (JSON), and how many times in
+    # a row it was resent for no progress (see _count_same_call)
+    last_top_call: tuple[str, str] | None = None
+    same_calls: int = 0
     red_team_nudge_sent: bool = False
+    # move (UCI) -> the round a delegate refuted its aim in
+    unread_refuted: dict[str, int] = field(default_factory=dict)
     # Flips when prose lands after recommend_move is accepted (the
     # closing conclusion); gates the post-recommend nudge.
     prose_after_recommend: bool = False
@@ -1293,7 +1463,7 @@ def _progress_reporter(
                 "name": name,
                 "input": input_,
                 "tool_use_id": step_id,
-                "parent_tool_use_id": parent_id,
+                _PARENT_ID_KEY: parent_id,
             },
         ))
 
@@ -1344,6 +1514,7 @@ class AIAnalysisCoordinator:
         play_out_record: PlayOutRecord | None = None,
         turn_prep: TurnPrep | None = None,
         cache_scope_provider: CacheScopeProvider | None = None,
+        code_mode: bool = False,
     ) -> None:
         self._bus = bus
         # Default provider for callers that don't supply one per turn.
@@ -1351,6 +1522,9 @@ class AIAnalysisCoordinator:
         # use to swap prompts / agents without rebuilding the coordinator.
         self._provider = provider
         self._registry = registry if registry is not None else ToolRegistry()
+        # run_script in place of the tools a script can chain (SV_AI_CODE),
+        # for a provider that takes it: see turn_code_mode
+        self._code_mode = code_mode
         # Engine-backed toolset for verifier sub-runs (delegate target).
         # When None, `delegate` has nothing to dispatch to and the
         # narrator runs without subagents -- the pre-subagent behavior.
@@ -1496,9 +1670,12 @@ class AIAnalysisCoordinator:
                 note = self._turn_prep()
                 if note:
                     position_data += note + "\n"
-            system_prompt = self._registry.render(
+            registry, script_registry, api = self._split_registry(
+                self._registry, NARRATOR_EXAMPLE,
+            )
+            system_prompt = registry.render(
                 assemble_system_prompt(
-                    mode, tools=self._registry.specs(),
+                    mode, tools=registry.specs(), tools_api=api,
                     prompt_rules=active.prompt_rules, position_data=position_data,
                     prompt_swaps=active.prompt_swaps,
                 )
@@ -1521,15 +1698,13 @@ class AIAnalysisCoordinator:
             self._turn_clock.start()
             self._turn_fallback = False
             messages: list[Message] = [{"role": "user", "content": request}]
-            tool_schemas = self._registry.schemas() or None
+            tool_schemas = registry.schemas() or None
             has_recommend_move = any(
                 t.get("name") == RECOMMEND_MOVE_TOOL_NAME
                 for t in (tool_schemas or [])
             )
-            has_delegate = any(
-                t.get("name") == _DELEGATE_TOOL_NAME
-                for t in (tool_schemas or [])
-            )
+            # code mode: a script's function, not in tool_schemas
+            has_delegate = _DELEGATE_TOOL_NAME in self._registry.names()
             done_payload: dict = {"done": True}
             async with open_transcript() as transcript:
                 await transcript.turn_start({
@@ -1542,7 +1717,8 @@ class AIAnalysisCoordinator:
                 await transcript.user_message(request)
                 config = _LoopConfig(
                     mode=mode,
-                    registry=self._registry,
+                    registry=registry,
+                    script_registry=script_registry,
                     system_prompt=system_prompt,
                     tool_schemas=tool_schemas,
                     max_rounds=max_tool_rounds,
@@ -1679,6 +1855,15 @@ class AIAnalysisCoordinator:
         `config`."""
         st = _LoopState()
         for round_index in range(config.max_rounds):
+            # stuck making one call for no progress, no fallback left; not
+            # the round cap: more rounds would not help
+            if st.same_calls >= MAX_SAME_CALLS and not self._can_fall_back(config, st):
+                log.info(
+                    "stuck (%s): one call made %d times for no progress; ending",
+                    config.mode, st.same_calls,
+                )
+                st.round_cap_hit = False
+                break
             st.rounds = round_index + 1
             self._maybe_fall_back(messages, config, st, round_index)
             rnd = await self._stream_round(messages, config, st, round_index)
@@ -1759,6 +1944,16 @@ class AIAnalysisCoordinator:
         _inject_nudge(messages, rnd.chunks, nudge)
         return True
 
+    def _can_fall_back(self, config: _LoopConfig, st: _LoopState) -> bool:
+        """No pick yet, no fallback yet, and something tried to fall back on."""
+        return (
+            config.track_recommend
+            and not st.fallback
+            and st.recommended_uci is None
+            and self._play_out_record is not None
+            and self._play_out_record.any_tried()
+        )
+
     def _maybe_fall_back(
         self,
         messages: list[Message],
@@ -1766,28 +1961,24 @@ class AIAnalysisCoordinator:
         st: _LoopState,
         round_index: int,
     ) -> None:
-        """FALLBACK_ROUNDS_LEFT or fewer rounds before the cap with no pick
-        yet: tell the narrator to recommend now, and from here recommend_move
-        takes the best played-out move unconditionally (a player out of
-        clock plays the best move found). Once, at the first such round with
-        something tried -- with nothing, no move could be taken."""
-        if (
-            not config.track_recommend
-            or st.fallback
-            or st.recommended_uci is not None
-            or config.max_rounds - round_index > FALLBACK_ROUNDS_LEFT
-            or self._play_out_record is None
-            or not self._play_out_record.any_tried()
-        ):
+        """FALLBACK_ROUNDS_LEFT or fewer rounds before the cap, or stuck
+        making one call for no progress, with no pick yet: tell the narrator to
+        recommend now, and from here recommend_move takes the best
+        played-out move unconditionally (a player out of clock plays the
+        best move found). Once, at the first such round with something
+        tried -- with nothing, no move could be taken."""
+        out_of_rounds = config.max_rounds - round_index <= FALLBACK_ROUNDS_LEFT
+        stuck = st.same_calls >= MAX_SAME_CALLS
+        if not (out_of_rounds or stuck) or not self._can_fall_back(config, st):
             return
         log.info(
-            "fallback nudge (%s): %d rounds left",
-            config.mode, config.max_rounds - round_index,
+            "fallback nudge (%s): %d rounds left, %d same calls",
+            config.mode, config.max_rounds - round_index, st.same_calls,
         )
         st.fallback = True
         self._turn_fallback = True
         st.force_tool_next = True
-        messages.append(_harness_message(_FALLBACK_NUDGE))
+        messages.append(_harness_message(_FALLBACK_NUDGE if out_of_rounds else _STALLED_NUDGE))
 
     async def _stream_round(
         self,
@@ -2042,6 +2233,7 @@ class AIAnalysisCoordinator:
         final_before = st.final_pick
         for call in rnd.pending_tools:
             output = await self._run_round_call(config, st, rnd, call, seen)
+            _count_same_call(st, call, output)
             card = self._inject_card_once(
                 call.tool_name, st.cards_injected, registry=config.registry,
             )
@@ -2137,9 +2329,16 @@ class AIAnalysisCoordinator:
                         tool_output = tool_error(_MOVE_FINAL_ERROR, _MOVE_FINAL_DETAIL)
                     elif repeat is not None:
                         tool_output = repeat
+                    elif (
+                        pending_tool.tool_name == SCRIPT_TOOL_NAME
+                        and pending_tool.tool_input_error is None
+                        and config.script_registry is not None
+                    ):
+                        tool_output = await self._run_script(config, st, rnd, pending_tool)
                     else:
                         tool_output = await self._dispatch_tool(
                             pending_tool, registry=config.registry,
+                            script_registry=config.script_registry,
                         )
             finally:
                 if is_delegate:
@@ -2165,20 +2364,26 @@ class AIAnalysisCoordinator:
             and config.enforce_red_team
             and not st.fallback
             and not self._grant_spent()
-            and not st.red_teamed
             and not st.red_team_nudge_sent
             and _is_accepted_recommend(tool_output)
             and not tool_output.get(REPLACED_KEY)
             and not tool_output.get(FINAL_KEY)
-            and tool_output["uci"] not in (config.book_move_uci, st.recommended_uci)
+            and tool_output["uci"] not in (
+                config.book_move_uci, st.recommended_uci, *st.red_teamed,
+            )
         ):
             st.red_team_nudge_sent = True
-            tool_output = {
-                k: v for k, v in tool_output.items() if k != "ok"
-            }
-            tool_output[ERROR_KEY] = _RED_TEAM_FIRST_ERROR
-            tool_output[REASON_KEY] = _RED_TEAM_FIRST_NUDGE
+            tool_output = _held(tool_output, _RED_TEAM_FIRST_ERROR, _RED_TEAM_FIRST_NUDGE)
             log.info("red-team nudge (%s): holding unchecked accept", mode)
+        elif (
+            config.track_recommend
+            and pending_tool.tool_name == RECOMMEND_MOVE_TOOL_NAME
+            and not st.fallback
+            and _is_accepted_recommend(tool_output)
+            and st.unread_refuted.pop(tool_output["uci"], None) == rnd.index
+        ):
+            tool_output = _held(tool_output, _VERDICT_UNREAD_ERROR, _VERDICT_UNREAD_NUDGE)
+            log.info("holding a pick sent beside its unread refutation (%s)", mode)
         if not cache_hit:
             await emit(
                 Event(
@@ -2204,7 +2409,7 @@ class AIAnalysisCoordinator:
         ):
             st.consecutive_recommend_failures = 0
             st.recommend_failure_nudge_armed = True
-        # A verdict-bearing delegate marks the pick red-teamed, and so does
+        # A verdict-bearing delegate marks its move red-teamed, and so does
         # a refutation no test_aim backed (the aim survived); other
         # errors (bad move, no verdict) don't count.
         if (
@@ -2213,7 +2418,11 @@ class AIAnalysisCoordinator:
             and isinstance(tool_output, dict)
             and (not tool_output.get(ERROR_KEY) or tool_output.get(MOVE_SURVIVED_KEY))
         ):
-            st.red_teamed = True
+            # a verdict means its move parsed
+            move = parse_move_canonical(self._board_provider(), pending_tool.tool_input[MOVE_KEY])
+            st.red_teamed.add(move.uci())
+            if tool_output.get(REFUTATION_KEY):
+                st.unread_refuted[move.uci()] = rnd.index
         # Only a sound reply whose line could judge the aim tests it.
         if (
             config.require_aim_test
@@ -2246,7 +2455,8 @@ class AIAnalysisCoordinator:
                 if rnd.had_text and not tool_output.get(REPLACED_KEY):
                     st.prose_after_recommend = True
             elif tool_output.get(ERROR_KEY) not in (
-                _RED_TEAM_FIRST_ERROR, _MOVE_FINAL_ERROR, _ONE_PICK_PER_ROUND_ERROR,
+                _RED_TEAM_FIRST_ERROR, _VERDICT_UNREAD_ERROR, _MOVE_FINAL_ERROR,
+                _ONE_PICK_PER_ROUND_ERROR,
             ):
                 st.consecutive_recommend_failures += 1
         await config.transcript.tool_result(
@@ -2351,6 +2561,8 @@ class AIAnalysisCoordinator:
     def _leak_names(self) -> list[str]:
         """Tool names and result keys the prose must never carry."""
         names = self._registry.names() + [_VERDICT_KEY]
+        if self.turn_code_mode():
+            names.append(SCRIPT_TOOL_NAME)
         if self._verifier_registry is not None:
             names += self._verifier_registry.names()
         return list(dict.fromkeys(names))
@@ -2554,6 +2766,12 @@ class AIAnalysisCoordinator:
         record = self._play_out_record
         return record is not None and record.grant_spent
 
+    def turn_code_mode(self) -> bool:
+        """Code mode for the turn's provider (the default one between
+        turns): on unless SV_AI_CODE or the provider turns it off."""
+        provider = self._active_provider or self._provider
+        return self._code_mode and getattr(provider, "code_mode", True)
+
     def turn_fallback(self) -> bool:
         """True once the in-flight turn fell back, for recommend_move's
         fallback_provider; False between turns."""
@@ -2572,7 +2790,7 @@ class AIAnalysisCoordinator:
         book_alternatives: tuple[str, ...],
     ) -> dict | None:
         """The `ai_recommendation` payload for the turn's accepted pick. The
-        book move ships unsearched -- theory needs no engine check -- with
+        book move ships as is -- recommend_move already checked it -- with
         its siblings for the board (arrows for siblings of a pick the model
         rejected would mislead); any other pick goes through the verifier."""
         move = chess.Move.from_uci(uci)
@@ -2590,6 +2808,19 @@ class AIAnalysisCoordinator:
         if payload is not None and board is not None:
             payload[FEN_KEY] = board.fen()
         return payload
+
+    def _split_registry(
+        self, registry: ToolRegistry, example: str,
+    ) -> tuple[ToolRegistry, ToolRegistry | None, str]:
+        """The tools of `registry` the model calls directly and, in code
+        mode, all of them for its scripts' calls plus the prompt text on
+        those (with the `example` script)."""
+        if not self.turn_code_mode():
+            return registry, None, ""
+        specs = registry.script_specs()
+        direct = registry.without({s.name for s in specs})
+        direct.register(SCRIPT_TOOL_SPEC, unreachable)
+        return direct, registry, script_api(specs, example)
 
     def delegate_runner(self) -> VerifierRunner:
         """The verifier sub-run callable to hand `make_delegate_tool`.
@@ -2621,14 +2852,17 @@ class AIAnalysisCoordinator:
         # Ground the verifier in the same position the narrator sees;
         # without it the model has no FEN/side-to-move and can't form a
         # tool call, so it begs for the position instead of verifying.
-        system_prompt = self._verifier_registry.render(
+        registry, script_registry, api = self._split_registry(
+            self._verifier_registry, VERIFIER_EXAMPLE,
+        )
+        system_prompt = registry.render(
             assemble_system_prompt(
-                _VERIFIER_MODE, tools=self._verifier_registry.specs(),
+                _VERIFIER_MODE, tools=registry.specs(), tools_api=api,
                 prompt_rules=provider.prompt_rules, position_data=self._turn_context,
                 prompt_swaps=provider.prompt_swaps,
             )
         )
-        tool_schemas = self._verifier_registry.schemas() or None
+        tool_schemas = registry.schemas() or None
         user_content = f"{_VERIFIER_QUESTION_LABEL} {question}"
         messages: list[Message] = [{"role": "user", "content": user_content}]
         async with open_transcript() as transcript:
@@ -2643,7 +2877,8 @@ class AIAnalysisCoordinator:
             await transcript.user_message(user_content)
             config = _LoopConfig(
                 mode=_VERIFIER_MODE,
-                registry=self._verifier_registry,
+                registry=registry,
+                script_registry=script_registry,
                 system_prompt=system_prompt,
                 tool_schemas=tool_schemas,
                 max_rounds=self._verifier_max_rounds,
@@ -2728,9 +2963,7 @@ class AIAnalysisCoordinator:
         if event.kind not in _VERIFIER_FORWARDED_KINDS:
             return
         # Safe to mutate in place: _run_loop builds a fresh Event per emit.
-        # setdefault: a progress step already names its own parent (the
-        # verifier's tool row, itself nested under the delegate).
-        event.payload.setdefault("parent_tool_use_id", self._active_delegate_id)
+        _nest_under(event, self._active_delegate_id)
         if event.game_id is None:
             event.game_id = self._turn_game_id
         await self._emit(event)
@@ -2823,6 +3056,41 @@ class AIAnalysisCoordinator:
         injected.add(tool_name)
         return spec.card
 
+    async def _run_script(
+        self, config: _LoopConfig, st: _LoopState, rnd: _Round, call: ProviderChunk,
+    ) -> dict:
+        """run_script: every call the script makes runs through
+        _run_round_call like one of the model's own, its events nested under
+        the script's row. Exempt from one step per idea per round: the
+        script reads each reply before its next move. One delegate per
+        script: each is an AI run of its own."""
+        script_id = call.tool_use_id
+        registry = config.script_registry
+
+        async def nested_emit(event: Event) -> None:
+            _nest_under(event, script_id)
+            await config.emit(event)
+
+        inner_config = replace(config, registry=registry, script_registry=None, emit=nested_emit)
+        ids = itertools.count(1)
+        delegated = False
+
+        async def call_tool(name: str, args: dict) -> dict:
+            nonlocal delegated
+            if name == _DELEGATE_TOOL_NAME:
+                if delegated:
+                    return tool_error(_ONE_RED_TEAM_ERROR, _ONE_RED_TEAM_DETAIL)
+                delegated = True
+            chunk = ProviderChunk(
+                kind="tool_use", tool_use_id=f"{script_id}.{next(ids)}",
+                tool_name=name, tool_input=args,
+            )
+            await config.transcript.chunk(rnd.index, chunk)
+            return await self._run_round_call(inner_config, st, rnd, chunk, set())
+
+        tools = frozenset(s.name for s in registry.script_specs())
+        return await execute_script(call.tool_input.get(CODE_KEY), call_tool, tools)
+
     def _dedup_key(self, call: ProviderChunk) -> tuple | None:
         """Compute the dedup cache key for a tool call, or None when
         the call can't be normalized (no normalizer / malformed args /
@@ -2842,6 +3110,7 @@ class AIAnalysisCoordinator:
 
     async def _dispatch_tool(
         self, call: ProviderChunk, *, registry: ToolRegistry,
+        script_registry: ToolRegistry | None = None,
     ) -> dict:
         """Look up + invoke a tool. Unparseable arguments, unknown name, or
         tool-raised exceptions produce structured error results instead of
@@ -2858,7 +3127,13 @@ class AIAnalysisCoordinator:
         try:
             fn = registry.get(call.tool_name)
         except UnknownToolError:
-            return {**tool_error(UNKNOWN_TOOL_ERROR), TOOL_NAME_KEY: call.tool_name}
+            # code mode: a script's function called directly
+            detail = (
+                SCRIPT_ONLY_DETAIL.format(name=call.tool_name)
+                if script_registry is not None and call.tool_name in script_registry.names()
+                else None
+            )
+            return {**tool_error(UNKNOWN_TOOL_ERROR, detail), TOOL_NAME_KEY: call.tool_name}
         try:
             return await fn(call.tool_input, cancel_token=self._cancel_token)
         except (asyncio.CancelledError, ContextFull):
