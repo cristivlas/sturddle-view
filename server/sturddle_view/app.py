@@ -138,7 +138,7 @@ log = logging.getLogger(__name__)
 _UI_PATH = "/ui"
 _UI_ENTRY = f"{_UI_PATH}/"
 _AUTH_COOKIE_MAX_AGE_S = env_int(
-    "SV_AUTH_COOKIE_MAX_AGE_S", int(timedelta(weeks=1).total_seconds()), min_value=1,
+    "SV_AUTH_COOKIE_MAX_AGE_S", int(timedelta(days=30).total_seconds()), min_value=1,
 )
 # WebSocket close code 1012 "service restart".
 _WS_CLOSE_SERVICE_RESTART = 1012

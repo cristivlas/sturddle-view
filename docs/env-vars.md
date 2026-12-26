@@ -29,7 +29,7 @@ by the CLI or by `desktop.py`.
 |---|---|---|---|
 | `SV_ALLOWED_HOSTS` | empty | Comma-separated host names accepted in the `Host` header besides `localhost`, the `--host` value and the address a request arrived on (DNS-rebinding guard), e.g. a TLS certificate's name, a Tailscale MagicDNS name or a reverse proxy's name. | `server/sturddle_view/netinfo.py` |
 | `SV_PREFER_TAILSCALE` | `1` | The QR carries the Tailscale address when its interface is up (matched by name; macOS `utunN` is missed); `0` keeps the default-route LAN address. | `server/sturddle_view/config.py` |
-| `SV_AUTH_COOKIE_MAX_AGE_S` | `604800` | Lifetime (seconds) of the auth cookie set by the `/auth` handshake; one week. | `server/sturddle_view/app.py` |
+| `SV_AUTH_COOKIE_MAX_AGE_S` | `2592000` | Lifetime (seconds) of the auth cookie set by the `/auth` handshake; 30 days. | `server/sturddle_view/app.py` |
 
 ## Paths and storage
 
