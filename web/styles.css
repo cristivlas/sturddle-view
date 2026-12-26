@@ -139,7 +139,6 @@
   --bp-mobile:        50rem;  /* 800px @ default font */
   --bp-mobile-h:      30rem;  /* 480px @ default font; height analog */
   --bp-mobile-h-play: 42.5rem; /* 680px; play side-rail short-height gate, touch only */
-  --bp-wide:          93.75rem; /* 1500px @ default font */
 
   /* Import dialog: one panel height shared by all 3 tabs so switching never
      resizes it. Sized to the tallest content (openings list); PGN/FEN

@@ -34,20 +34,6 @@ export function baseCompare(a, b) {
   return String(a).localeCompare(String(b), undefined, { sensitivity: "base", numeric: true });
 }
 
-// Model-A comparator factory. `primary` is the active column's dir-agnostic
-// comparator; the result applies `dir` to it, then falls back to `tiebreak`
-// (also dir-agnostic) so equal rows stay in a deterministic order. `group`,
-// if given, orders before everything and is NOT dir-flipped -- for fixed
-// partitions like folders-before-files.
-export function modelACompare({ dir, primary, tiebreak, group }) {
-  const sign = dir === SORT_DIR.ASC ? 1 : -1;
-  return (a, b) => {
-    if (group) { const g = group(a, b); if (g) return g; }
-    const p = primary(a, b);
-    return p !== 0 ? sign * p : tiebreak(a, b);
-  };
-}
-
 // Nearest scrollable ancestor; null when everything fits (nothing to scroll).
 function scrollParent(el) {
   for (let p = el.parentElement; p; p = p.parentElement) {

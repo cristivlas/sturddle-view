@@ -2782,7 +2782,6 @@ export const playPerspective = {
     );
 
     const onPlayFromHere = () => onPlayFromHereImpl(state);
-    const showAnalysisToast = () => showAnalysisToastImpl(state);
     const onAnalyze = () => onAnalyzeImpl(state);
     const onReanalyze = () => onReanalyzeImpl(state);
     setOnReanalyzeAi(onReanalyze);

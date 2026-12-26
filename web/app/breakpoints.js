@@ -15,7 +15,6 @@ const BP_VAR = {
   mobile:          "--bp-mobile",
   mobileH:         "--bp-mobile-h",
   mobileHPlay:     "--bp-mobile-h-play",
-  wide:            "--bp-wide",
 };
 
 export const BP = {
@@ -24,7 +23,6 @@ export const BP = {
   mobile:       read(BP_VAR.mobile,        "50rem"),
   mobileH:      read(BP_VAR.mobileH,       "30rem"),
   mobileHPlay:  read(BP_VAR.mobileHPlay,   "42.5rem"),
-  wide:         read(BP_VAR.wide,          "93.75rem"),
 };
 
 export const mqNarrowDialog = matchMedia(`(max-width: ${BP.narrowDialog})`);
@@ -42,7 +40,6 @@ export const mqTouch        = matchMedia(TOUCH_POINTER);
 // Any match: no wallpaper (wallpaper.js), so no panel Transparency (panel-fade.js).
 export const NO_WALLPAPER_QUERIES = Object.freeze([mqTouch, mqMobile]);
 export const noWallpaper = () => NO_WALLPAPER_QUERIES.some((mq) => mq.matches);
-export const mqWide         = matchMedia(`(min-width: ${BP.wide})`);
 
 // Drift guard: styles.css @media rules hardcode these breakpoints in px (no
 // custom props in @media), so the rem var and the literal can diverge. Divisor
@@ -53,7 +50,6 @@ const _MEDIA_LITERALS_PX = [
   [BP_VAR.mobile, 800],
   [BP_VAR.mobileH, 480],
   [BP_VAR.mobileHPlay, 680],
-  [BP_VAR.wide, 1500],
 ];
 
 function _checkBreakpointDrift() {

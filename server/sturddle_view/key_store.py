@@ -85,8 +85,3 @@ def set_api_key(provider: str, value: str) -> bool:
     except Exception as exc:
         log.warning("keyring write failed for %s: %s", provider, exc)
         return False
-
-
-def keyring_available() -> bool:
-    """For diagnostics / startup logs only."""
-    return _keyring() is not None
