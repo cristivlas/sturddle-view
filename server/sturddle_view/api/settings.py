@@ -377,8 +377,7 @@ def _apply_analysis_engine(payload, s, request):
     s.analysis_engine_id = raw
 
 
-# Payload key -> applier. Insertion order is application order; it mirrors
-# the legacy cascade so any order-sensitive behavior is preserved.
+# Payload key -> applier. Insertion order is application order; keep it.
 _APPLIERS = {
     PGN_AUTOSAVE_KEY: _bool_field(PGN_AUTOSAVE_KEY),
     PGN_DIR_KEY: _apply_pgn_dir,

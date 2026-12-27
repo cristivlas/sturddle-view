@@ -51,8 +51,7 @@ class RunSpec:
 
     # Global engine defaults from settings, snapshot at start time.
     # Each None = no override; the runner skips the corresponding
-    # fastchess flag. Replaces the legacy hash/threads/tablebase/book
-    # fields the template used to carry.
+    # fastchess flag.
     engine_default_threads: int | None = None
     engine_default_hash_mb: int | None = None
     engine_default_syzygy_path: str | None = None

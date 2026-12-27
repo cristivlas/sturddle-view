@@ -108,11 +108,10 @@ def _parse_position(rest: str) -> dict[str, Any] | None:
 
 def _parse_info(rest: str) -> dict[str, Any] | None:
     """Parse a UCI ``info`` line tail into the unified engine-info schema,
-    then layer legacy aliases for web tournament-live-game.js.
+    then layer legacy aliases.
 
-    TODO: drop ``_add_legacy_aliases`` once the web tournament view migrates
-    to read ``score.cp`` / ``score.mate`` / ``pv_uci`` directly. The
-    underlying ``parse_info_tokens`` already produces the unified shape.
+    TODO: drop ``_add_legacy_aliases``; the web tournament view now reads
+    ``score.cp`` / ``score.mate`` / ``pv_uci`` directly.
     """
     parsed = parse_info_tokens(rest)
     if parsed is None:
@@ -122,8 +121,7 @@ def _parse_info(rest: str) -> dict[str, Any] | None:
 
 
 def _add_legacy_aliases(parsed: dict[str, Any]) -> dict[str, Any]:
-    """Add the legacy keys (``score_cp``/``score_mate``/``pv``) the web
-    tournament view still reads. Removed when web migrates."""
+    """Add the legacy keys (``score_cp``/``score_mate``/``pv``)."""
     score = parsed.get("score")
     if score is not None:
         if (cp := score.get(SCORE_CP)) is not None:

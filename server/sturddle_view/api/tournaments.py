@@ -324,9 +324,8 @@ _WIPE_REQUIRED_DETAIL = {
 }
 
 
-# Oversubscribe is no longer a UI toggle; this env var (off by default) is
-# the only way to opt in. OR'd into the template so the existing rescheck /
-# build_command paths keying off ``allow_oversubscribe`` are unchanged.
+# The only way to opt in to oversubscribe (off by default). OR'd into the
+# template's ``allow_oversubscribe``, which rescheck / build_command read.
 ALLOW_OVERSUBSCRIBE_ENV = "SV_ALLOW_OVERSUBSCRIBE"
 
 
