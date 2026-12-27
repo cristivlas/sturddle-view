@@ -13,7 +13,6 @@ import chess
 
 from ..chess.board import board_from, side_to_move
 from ..chess.engine_info import parse_info_tokens
-from ..chess.score import SCORE_CP, SCORE_MATE
 
 # UCI commands. A parsed line's ``kind`` is its command name.
 UCI_POSITION = "position"
@@ -107,32 +106,11 @@ def _parse_position(rest: str) -> dict[str, Any] | None:
 
 
 def _parse_info(rest: str) -> dict[str, Any] | None:
-    """Parse a UCI ``info`` line tail into the unified engine-info schema,
-    then layer legacy aliases.
-
-    TODO: drop ``_add_legacy_aliases``; the web tournament view now reads
-    ``score.cp`` / ``score.mate`` / ``pv_uci`` directly.
-    """
+    """Parse a UCI ``info`` line tail into the unified engine-info schema."""
     parsed = parse_info_tokens(rest)
     if parsed is None:
         return None
     parsed[KIND_KEY] = UCI_INFO
-    return _add_legacy_aliases(parsed)
-
-
-def _add_legacy_aliases(parsed: dict[str, Any]) -> dict[str, Any]:
-    """Add the legacy keys (``score_cp``/``score_mate``/``pv``)."""
-    score = parsed.get("score")
-    if score is not None:
-        if (cp := score.get(SCORE_CP)) is not None:
-            parsed["score_cp"] = cp
-        elif (mate := score.get(SCORE_MATE)) is not None:
-            parsed["score_mate"] = mate
-    # Guard: do not clobber an already-present ``pv`` (e.g. SAN list a
-    # future tournament-side board reconstruction might supply).
-    pv_uci = parsed.get("pv_uci")
-    if pv_uci is not None:
-        parsed.setdefault("pv", pv_uci)
     return parsed
 
 
