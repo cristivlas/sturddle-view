@@ -11,9 +11,7 @@ name -> (schema, callable) mapping it consults each round. Two surfaces:
 
 Tool callables are async with the shape:
     `async def tool(input: dict, *, cancel_token) -> dict`
-The `cancel_token` is the spec's per-call cancellation handle -- present
-on day one even though v1 runs tools sequentially, so the parallel-tool
-flip later is config, not refactor (spec sec. Triggers Forward-looking).
+The `cancel_token` is per call (see cancel.py).
 """
 from __future__ import annotations
 

@@ -131,9 +131,7 @@ export async function replayTournamentGame({ tournamentId, gameN, pairId = null 
   if (verdict === OPEN_VERDICT.CANCEL) return;
   if (verdict === OPEN_VERDICT.ALREADY_VIEWING) {
     // Same game already viewed: switch perspective and surface a
-    // toast carrying the pair id. The toast doubles as a live
-    // invariant check for the game_id-unification refactor -- if
-    // the value looks wrong, the unification is broken.
+    // toast carrying the pair id.
     activatePlay();
     if (pairId) toast(`Viewing ${pairId}`);
     return;

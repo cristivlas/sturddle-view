@@ -1322,11 +1322,6 @@ class HumanVsEngine:
 
     # ----- view mode -----
 
-    def current_fen(self) -> str | None:
-        """Snapshot of the current board's full FEN, or None if no game
-        is set up yet. Read-only; does not acquire the lock."""
-        return self._board.fen() if self._board is not None else None
-
     def play_game_comments(self) -> tuple[list[str | None] | None, str | None]:
         """Return (comments, root_comment) from the current play-mode game.
 

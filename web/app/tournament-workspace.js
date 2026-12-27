@@ -1392,11 +1392,6 @@ export function hasSavedWorkspaceState(id) {
   return s !== null && !s._closed && hasOpenWindows(s);
 }
 
-// Distinguishes "brand-new tournament" from "explicitly dismissed".
-export function hasAnyDesktopState(id) {
-  return loadState(id) !== null;
-}
-
 export function clearWorkspaceState(id) {
   removeKey(STORAGE_KEY_PREFIX + id);
 }

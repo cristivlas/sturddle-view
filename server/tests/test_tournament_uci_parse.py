@@ -36,16 +36,15 @@ def test_info_parses_score_depth_pv():
     assert p["kind"] == "info"
     assert p["depth"] == 12
     assert p["seldepth"] == 18
-    assert p["score_cp"] == 42
+    assert p["score"] == {"cp": 42}
     assert p["nodes"] == 100000
     assert p["nps"] == 1500000
-    assert p["pv"] == ["e2e4", "c7c5", "g1f3"]
+    assert p["pv_uci"] == ["e2e4", "c7c5", "g1f3"]
 
 
 def test_info_score_mate():
     p = parse_uci_line("info depth 8 score mate 3 pv e2e4 e7e5 d1h5")
-    assert p["score_mate"] == 3
-    assert "score_cp" not in p
+    assert p["score"] == {"mate": 3}
 
 
 def test_info_string_returns_none():

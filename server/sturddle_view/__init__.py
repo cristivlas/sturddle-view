@@ -34,7 +34,7 @@ def app_dir_name() -> str:
     """APP_NAME with an optional instance suffix from SV_INSTANCE.
 
     SV_INSTANCE=2  =>  "sturddle-view-2"
-    SV_INSTANCE="" =>  "sturddle-view"  (backwards compat)
+    SV_INSTANCE="" =>  "sturddle-view"  (default)
     """
     suffix = _os.environ.get(INSTANCE_ENV, "").strip()
     return f"{APP_NAME}-{suffix}" if suffix else APP_NAME

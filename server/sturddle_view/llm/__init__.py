@@ -1,6 +1,6 @@
 """LLM provider abstractions for AI analysis & commentary.
 
-Two real providers (Anthropic, Ollama-via-OpenAI-compatible) and two
+Four real providers (Anthropic, OpenAI, Gemini, Ollama) and two
 test doubles (CannedProvider, ScriptedProvider) that serve as the
 provider-level mock boundary so the coordinator can be tested without
 HTTP.

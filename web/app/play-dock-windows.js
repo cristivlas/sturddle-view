@@ -20,8 +20,8 @@
 // selfManaged so the main-dock lifecycle helpers (closeDebugWindows,
 // restoreDebugWindows) skip them -- play.js drives when they open.
 //
-// Narrow-viewport behavior: at <=800px width / <=700px height, CSS hides
-// .play-dock-left. The JS still creates dock slots into the (hidden)
+// Narrow-viewport behavior: at <=800px width (or <=680px height on touch),
+// CSS hides .play-dock-left. The JS still creates dock slots into the (hidden)
 // container on restore/toggle. This is intentional: it's slightly wasteful
 // (a few DOM nodes + listeners) but gives free recovery when the user
 // resizes back to desktop -- their docked windows reappear with content
