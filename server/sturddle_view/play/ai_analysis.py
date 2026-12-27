@@ -19,6 +19,7 @@ import json
 import logging
 import re
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Sequence
@@ -69,7 +70,7 @@ from ..llm import (
     turn_request,
 )
 from ..llm.base import PROVIDER_OUTPUT_KEY, TOOL_RESULT_BLOCK
-from ..llm.prompts import RED_TEAM_WHEN_SLOT
+from ..llm.prompts import RED_TEAM_WHEN_SLOT, assemble_explain_prompt
 from ..llm.cancel import CancelToken
 from ..chess.san_patterns import SAN_CASTLE, SAN_PAWN_CAPTURE, SAN_PIECE_MOVE
 from ..llm.position_check import (
@@ -297,11 +298,13 @@ _RECOMMEND_NUDGE_PROMPTS = {
     ),
 }
 
-# Sent once when recommend_move is accepted but the model skips the
-# analysis (small models treat the call as the end). One-shot. {san}
-# names the recorded move so the prose can't drift to another.
-# After a final pick (FINAL_KEY): tool calls are refused, the second refusal
-# also carries the post-recommend nudge, the third ends the turn.
+# Asks for the analysis: closes the request to explain a final pick, follows a
+# cut-off explanation, and is sent once when the model stops without one (small
+# models treat the accepting call as the end). {san} names the recorded move so
+# the prose can't drift to another.
+# After a final pick (FINAL_KEY) the model is only asked to explain it, with
+# no tools (see _explain_request). A call written as text can still come: it is
+# refused, and past _FINAL_REFUSALS_MAX refusals the turn ends.
 _MOVE_FINAL_ERROR = "move_final"
 _MOVE_FINAL_DETAIL = "the recommended move is final; no more tool calls -- explain it now"
 _FINAL_REFUSALS_MAX = 2
@@ -309,6 +312,10 @@ _POST_RECOMMEND_NUDGE = (
     "{san} is the recommended move. Explain it now: why {san} is best and "
     "the plan it serves, in a few sentences."
 )
+
+# Heads what the turn found, in the request to explain a final pick.
+_FINDINGS_LEAD = "Findings of the analysis:"
+_PROSE_SO_FAR_LEAD = "Already written for the reader, not to be repeated:"
 
 # Injected once when the closing prose describes a move other than the one
 # recorded -- the arrow shows the recorded move, so the two disagree on
@@ -351,9 +358,9 @@ _FALLBACK_NUDGE = "Rounds are nearly spent: " + _RECOMMEND_NOW
 _STALLED_NUDGE = "The same call keeps coming back with nothing new: " + _RECOMMEND_NOW
 
 # Consecutive rounds that stopped at the output-token cap with no tool call:
-# the first is asked to act; the second falls back (as at the round cap)
-# when a pick is pending and something was played out; otherwise the round
-# exits as usual.
+# the first is asked to act (after a final pick, to explain it); the second
+# falls back (as at the round cap) when a pick is pending and something was
+# played out; otherwise the round exits as usual.
 _TRUNCATED_NUDGE = (
     "Your reply ran out of output tokens before you acted. Think less and "
     "act now: make the next tool call, or give your answer."
@@ -1072,6 +1079,10 @@ def _nest_under(event: Event, parent_id: str | None) -> None:
     event.payload.setdefault(_PARENT_ID_KEY, parent_id)
 
 
+def _post_recommend_nudge(san: str | None) -> str:
+    return _POST_RECOMMEND_NUDGE.format(san=san or "the move")
+
+
 def _harness_text(content: str) -> str:
     return f"{HARNESS_TAG} {content}"
 
@@ -1111,6 +1122,46 @@ def _tool_results_message(
     return {"role": "user", "content": content + cards}
 
 
+def _finding(input_: dict, result: str) -> str:
+    """A tool result behind the input it answers (a FEN, a square), the
+    tool unnamed. A script's code is left out: it names the tools."""
+    asked = {k: v for k, v in input_.items() if k != CODE_KEY}
+    return f"{json.dumps(asked, ensure_ascii=False)} -> {result}" if asked else result
+
+
+def _explain_request(messages: list[Message], san: str | None) -> Message:
+    """The turn so far as one user message asking to explain `san`: the
+    request, the prose written with its corrections, and what the tools
+    found. Plain text: with no tool call in it, it needs no tools listed,
+    whatever the provider."""
+    prose: list[str] = []
+    findings: list[str] = []
+    # a round's results follow its calls, one each, in order
+    inputs: deque[dict] = deque()
+    for m in messages[1:]:
+        if isinstance(m["content"], str):
+            # the other nudges steer toward a pick: moot now
+            if m["content"].startswith(_harness_text(_POSITION_CHECK_LEAD)):
+                prose.append(m["content"])
+            continue
+        for block in m["content"]:
+            if block["type"] == "tool_use":
+                inputs.append(block["input"])
+            elif block["type"] == TOOL_RESULT_BLOCK:
+                findings.append(_finding(inputs.popleft(), block["content"]))
+            elif (
+                m["role"] == "assistant" and block["type"] == "text"
+                and block["text"] != _EMPTY_TURN_PLACEHOLDER
+            ):
+                prose.append(block["text"])
+    parts = [messages[0]["content"]]
+    if prose:
+        parts.append(_harness_text("\n".join([_PROSE_SO_FAR_LEAD, *prose])))
+    parts.append(_harness_text("\n".join([_FINDINGS_LEAD, *findings])))
+    parts.append(_harness_text(_post_recommend_nudge(san)))
+    return {"role": "user", "content": "\n\n".join(parts)}
+
+
 # Emit sink type: the loop calls it for every ai_* event. Narrator passes
 # the coordinator's real _emit; the verifier sub-run passes a filtering
 # sink that forwards its tool-call activity but suppresses its prose.
@@ -1145,6 +1196,8 @@ class _LoopConfig:
     # True only for the narrator loop -- enables recommend_move tracking
     # so the end-of-turn verifier fires on the chosen move.
     track_recommend: bool = False
+    # Narrator: replaces system_prompt, with no tools, once the pick is final.
+    explain_prompt: str = ""
     # Hold the first accepted recommend_move until a delegate verdict on it ran
     # this turn. Only set when `delegate` is actually registered, and off in
     # a live game.
@@ -1730,6 +1783,9 @@ class AIAnalysisCoordinator:
                         _RECOMMEND_NUDGE_PROMPTS[mode] if has_recommend_move else None
                     ),
                     track_recommend=has_recommend_move,
+                    explain_prompt=assemble_explain_prompt(
+                        mode, position_data, active.prompt_rules,
+                    ),
                     enforce_red_team=has_recommend_move and has_delegate and not live,
                     live=live,
                     book_move_uci=book_move_uci,
@@ -1872,8 +1928,12 @@ class AIAnalysisCoordinator:
             correction = await self._check_round_prose(config, st, rnd)
             if rnd.pending_tools:
                 await self._dispatch_round_tools(messages, config, st, rnd, correction)
-                if rnd.refused and self._after_final_refusal(messages, st, rnd):
-                    break
+                if rnd.refused:
+                    if self._after_final_refusal(messages, st, rnd):
+                        break
+                elif st.final_pick:
+                    messages[:] = [_explain_request(messages, st.recommended_san)]
+                    config = replace(config, tool_schemas=None, system_prompt=config.explain_prompt)
                 continue
             # a correction goes first: it is injected below, and its items
             # are already marked as corrected
@@ -1906,17 +1966,15 @@ class AIAnalysisCoordinator:
         self, messages: list[Message], st: _LoopState, rnd: _Round,
     ) -> bool:
         """A round whose tool calls were refused after a final pick. True ends
-        the turn: prose came with the calls, or the nudge was ignored."""
+        the turn: prose came with the calls, or the calls kept coming; else
+        the request to explain is sent again, with the refusal."""
         st.final_refusals += 1
         if rnd.had_text or st.final_refusals > _FINAL_REFUSALS_MAX:
             log.info("final pick: ending the turn after %d refusals", st.final_refusals)
             st.round_cap_hit = False
             return True
-        if st.final_refusals == _FINAL_REFUSALS_MAX and not st.post_recommend_nudge_sent:
-            st.post_recommend_nudge_sent = True
-            messages.append(_harness_message(
-                _POST_RECOMMEND_NUDGE.format(san=st.recommended_san or "the move"),
-            ))
+        del messages[1:]
+        _inject_nudge(messages, [], _MOVE_FINAL_DETAIL)
         return False
 
     def _after_truncation(
@@ -1927,7 +1985,7 @@ class AIAnalysisCoordinator:
         st.truncations += 1
         pick_pending = config.track_recommend and st.recommended_uci is None
         if st.truncations == 1:
-            nudge = _TRUNCATED_NUDGE
+            nudge = _post_recommend_nudge(st.recommended_san) if st.final_pick else _TRUNCATED_NUDGE
         elif (
             st.truncations == 2 and pick_pending and not st.fallback
             and self._play_out_record is not None
@@ -2156,7 +2214,7 @@ class AIAnalysisCoordinator:
             _inject_nudge(
                 messages,
                 round_chunks,
-                _POST_RECOMMEND_NUDGE.format(san=st.recommended_san or "the move"),
+                _post_recommend_nudge(st.recommended_san),
             )
             return False
         # Prose naming a different move than the one recorded: the

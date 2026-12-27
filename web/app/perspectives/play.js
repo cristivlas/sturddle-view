@@ -473,6 +473,7 @@ function dispatchAiEvent(aiCtx, evt) {
           roundCap: !!p.round_cap,
           verifierRoundCap: !!p.verifier_round_cap,
           noResponse: !!p.no_response,
+          recommendedSan: aiShared.recommendation?.evt.payload.san ?? null,
           noRecommendation: !!p.no_recommendation,
           rounds: p.rounds ?? null,
           usage: p.usage || null,
