@@ -97,6 +97,8 @@ class ToolSpec:
     # code mode: usage notes for a script's calls, in place of the card;
     # "" when the rules and description already say it all
     script_note: str | None = None
+    # code mode: the description minus what `returns` already says
+    script_description: str | None = None
 
     def wire_schema(self) -> dict[str, Any]:
         extra = self.extra_properties() if self.extra_properties else None
@@ -128,7 +130,11 @@ class ToolRegistry:
         if not self._render:
             return spec
         card = self._render(spec.card) if spec.card else spec.card
-        return replace(spec, description=self._render(spec.description), card=card)
+        script = spec.script_description
+        return replace(
+            spec, description=self._render(spec.description), card=card,
+            script_description=self._render(script) if script else script,
+        )
 
     def register(self, spec: ToolSpec, fn: ToolCallable) -> None:
         if spec.name in self._tools:

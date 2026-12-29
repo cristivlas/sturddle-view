@@ -112,3 +112,25 @@ async def test_report_line_caps_ply_count():
     assert out["ok"] is True
     assert out.get("truncated") is True
     assert len(out["fens"]) == REPORT_LINE_MAX_PLIES + 1
+
+
+@pytest.mark.parametrize("code_mode", [True, False])
+@pytest.mark.asyncio
+async def test_report_line_takes_move_numbers_in_code_mode(code_mode):
+    # small models paste a numbered line back move by move
+    tool = make_report_line_tool(board_provider=chess.Board, code_mode=lambda: code_mode)
+    out = await tool({"moves": ["1.e4", "e5", "2.Nf3", "2...Nc6"]}, cancel_token=CancelToken())
+    if code_mode:
+        assert out["san"] == "e4 e5 Nf3 Nc6"
+    else:
+        assert out["error"] == "invalid_move" and out["ply"] == 0
+
+
+@pytest.mark.parametrize("code_mode", [True, False])
+@pytest.mark.asyncio
+async def test_report_line_names_the_moves_an_ambiguous_one_fits(code_mode):
+    # both knights reach f3: the model gets the two moves it may mean
+    tool = make_report_line_tool(board_provider=chess.Board, code_mode=lambda: code_mode)
+    out = await tool({"moves": ["d4", "d5", "Nd2", "Nc6", "Nf3"]}, cancel_token=CancelToken())
+    assert out["error"] == "invalid_move" and out["ply"] == 4
+    assert ("Ndf3, Ngf3" in out["detail"]) is code_mode

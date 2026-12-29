@@ -150,7 +150,8 @@ def script_api(apis: Iterable[ToolSpec], example: str) -> str:
         schema = spec.wire_schema()
         props = schema.get("properties", {})
         required = set(schema.get("required", ()))
-        lines.append(f"- {spec.name}({', '.join(props)}): {spec.description}")
+        summary = spec.script_description or spec.description
+        lines.append(f"- {spec.name}({', '.join(props)}): {summary}")
         for arg, prop in props.items():
             kind = prop.get("type", "")
             if kind == "array":

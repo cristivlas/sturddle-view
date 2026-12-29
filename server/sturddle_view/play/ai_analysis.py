@@ -493,16 +493,24 @@ _STOPPABLE_KEY = "stoppable"
 # Declarative, not imperative: a "you do X" instruction invites small
 # models to reply "Understood, I will..." as prose. Describing behavior
 # removes the thing being acknowledged (same pattern across all cards).
-_DELEGATE_TOOL_CARD = (
-    "One idea per call. The result echoes the canonical `move_uci` and a "
-    "holds/refuted verdict on the aim, advisory not quotable; a refuted "
-    "verdict carries the `refutation` line. A refuted aim is narrated: "
+_DELEGATE_ONE_IDEA = "One idea per call. "
+_VERDICT_ADVISORY = "advisory not quotable"
+_DELEGATE_NARRATED = (
+    "A refuted aim is narrated: "
     "justify the move from its played-out line, or drop the idea. The move "
     "itself still stands if the final check passes it."
 )
+_DELEGATE_TOOL_CARD = (
+    _DELEGATE_ONE_IDEA
+    + "The result echoes the canonical `move_uci` and a "
+    f"holds/refuted verdict on the aim, {_VERDICT_ADVISORY}; a refuted "
+    "verdict carries the `refutation` line. "
+    + _DELEGATE_NARRATED
+)
 
 _DELEGATE_SCRIPT_NOTE = (
-    _DELEGATE_TOOL_CARD
+    _DELEGATE_ONE_IDEA
+    + _DELEGATE_NARRATED
     + " One call per script. The aim is a move `play_out` kept in the "
     "idea's line, after the move under test: never the move under test "
     "itself, never an opponent's move; one that `failed` there is "
@@ -571,7 +579,10 @@ DELEGATE_TOOL_SPEC = ToolSpec(
         required=[MOVE_KEY, AIM_KEY, _QUESTION_ARG_KEY],
     ),
     card=_DELEGATE_TOOL_CARD,
-    returns=f"{{{MOVE_UCI_KEY}, {_VERDICT_KEY}: 'holds ...' or 'refuted ...', {REFUTATION_KEY}?: line}}",
+    returns=(
+        f"{{{MOVE_UCI_KEY}, {_VERDICT_KEY}: 'holds ...' or 'refuted ...' ({_VERDICT_ADVISORY}), "
+        f"{REFUTATION_KEY}?: line}}"
+    ),
     script_note=_DELEGATE_SCRIPT_NOTE,
 )
 

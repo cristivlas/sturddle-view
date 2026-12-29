@@ -462,6 +462,18 @@ async def test_sacrifice_inside_a_quiet_idea_fails_in_code_mode(monkeypatch, cod
         assert "failed" not in out and "gives material up" in out["note"]
 
 
+@pytest.mark.parametrize("code_mode", [True, False])
+@pytest.mark.asyncio
+async def test_reply_sent_as_own_move_is_named_in_code_mode(monkeypatch, code_mode):
+    # small models pass the reply they just got as their next move
+    tool, _bus = _tool(monkeypatch, chess.Board(), PlayOutRecord(), code_mode=lambda: code_mode)
+    await _step(tool, "e4 idea", "e4")
+    out = await _step(tool, "e4 idea", "e5")
+    assert out["error"] == "illegal_move" and out["line"] == "1.e4 e5"
+    reply_named = "e5 is the opponent's reply" in out["note"]
+    assert reply_named is code_mode
+
+
 @pytest.mark.asyncio
 async def test_new_idea_from_a_played_out_move_uses_no_slot(monkeypatch):
     # a fresh label on a first move already played out is a branch of that

@@ -11,7 +11,13 @@ import pytest
 from sturddle_view.events import EventBus
 from sturddle_view.llm import ProviderChunk, ScriptedProvider, ToolRegistry, ToolSpec
 from sturddle_view.llm.prompts import CODE_MODE_PROMPT_SWAPS, assemble_system_prompt
-from sturddle_view.play.ai_analysis import AIAnalysisCoordinator
+from sturddle_view.play.ai_analysis import DELEGATE_TOOL_SPEC, AIAnalysisCoordinator
+from sturddle_view.play.tools_engine import (
+    PLAY_OUT_TOOL_SPEC,
+    REPORT_LINE_TOOL_SPEC,
+    TOP_MOVES_TOOL_SPEC,
+)
+from sturddle_view.play.tools_script import script_api
 
 _TURN_CONTEXT = f"Current position (FEN): {chess.STARTING_FEN}\nSide to move: white\n"
 _DONE = [ProviderChunk(kind="text", text="1.e4 holds.")]
@@ -99,6 +105,18 @@ def test_code_mode_swaps_hit_the_prompt(mode):
         assert old in prompt
     swapped = assemble_system_prompt(mode, tools_api="run_script functions:")
     assert all(old not in swapped and new in swapped for old, new in swaps)
+
+
+@pytest.mark.parametrize(("spec", "repeat"), [
+    (TOP_MOVES_TOOL_SPEC, "Fields per entry"),
+    (PLAY_OUT_TOOL_SPEC, "Returns the reply"),
+    (REPORT_LINE_TOOL_SPEC, "confirmed legal in sequence"),
+    (DELEGATE_TOOL_SPEC, "echoes the canonical"),
+])
+def test_script_guide_states_a_result_once(spec, repeat):
+    # code mode states it once in the guide; direct mode keeps its text
+    assert repeat not in script_api([spec], "")
+    assert repeat in spec.description + (spec.card or "")
 
 
 class _NoCodeProvider(ScriptedProvider):
