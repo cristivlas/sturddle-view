@@ -437,3 +437,22 @@ async def test_top_moves_adds_the_engines_move_past_the_live_game(monkeypatch, l
         assert picks == [("e4", None), ("Nf3", None)]
     else:
         assert picks == [("d4", True), ("e4", None), ("Nf3", None)]
+
+
+@pytest.mark.parametrize("code_mode", [True, False])
+@pytest.mark.asyncio
+async def test_top_moves_names_the_moves_an_ambiguous_one_fits(tmp_path: Path, code_mode):
+    engine_path = make_searching_fake_uci(
+        tmp_path, "tm_ambiguous", score_cp=10, depth=2, bestmove="0000", pv="",
+    )
+    bus = EventBus()
+    board = chess.Board()
+    for san in ("d4", "d5", "Nd2", "Nc6"):
+        board.push_san(san)
+    tool = make_top_moves_tool(
+        _launcher_from_path(engine_path, bus), bus=bus, board_provider=lambda: board,
+        code_mode=lambda: code_mode,
+    )
+    out = await tool({"moves": ["e4", "Nf3"], "depth": 2}, cancel_token=CancelToken())
+    [err] = out["errors"]
+    assert ("Ndf3, Ngf3" in err["detail"]) is code_mode

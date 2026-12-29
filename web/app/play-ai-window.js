@@ -1516,6 +1516,13 @@ function noRecommendationText(rounds) {
   return `No move chosen -- the analysis finished${after} without committing to one.`;
 }
 
+// No prose this turn; a move may still have been recommended.
+function noResponseText(san) {
+  return san
+    ? `The model recommended ${san} but didn't explain why.`
+    : "The model finished without giving an answer.";
+}
+
 export function markAiDone({
   cancelled = false,
   error = null,
@@ -1523,6 +1530,7 @@ export function markAiDone({
   roundCap = false,
   verifierRoundCap = false,
   noResponse = false,
+  recommendedSan = null,
   noRecommendation = false,
   rounds = null,
   usage = null,
@@ -1607,7 +1615,7 @@ export function markAiDone({
     }
     if (noResponse) {
       slot.append(_settingsNote(
-        "The model finished without giving an answer. Try again, or pick a different model in ",
+        `${noResponseText(recommendedSan)} Try again, or pick a different model in `,
         ".",
       ));
       return;

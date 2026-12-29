@@ -467,16 +467,22 @@ _EVAL_FIELDS_SHAPE = f"{_SCORE_TEXT_KEY}, score_cp?, score_pawns?, mate?"
 
 _ENGINE_PICK_KEY = "engine_pick"
 
+_TOP_MOVES_RANKS = (
+    "Rank YOUR candidate moves in the live position. You supply "
+    "2-5 moves; each is searched and returned sorted "
+    f"best-first for the side to move (capped at {TOP_MOVES_MAX_N}). "
+)
+_TOP_MOVES_ERRORS = "Illegal candidates come back as per-entry errors."
+
 TOP_MOVES_TOOL_SPEC = ToolSpec(
     name=TOP_MOVES_TOOL_NAME,
     description=(
-        "Rank YOUR candidate moves in the live position. You supply "
-        "2-5 moves; each is searched and returned sorted "
-        f"best-first for the side to move (capped at {TOP_MOVES_MAX_N}). "
-        "Fields per entry: move_uci, move_san, score_cp, score_text, "
+        _TOP_MOVES_RANKS
+        + "Fields per entry: move_uci, move_san, score_cp, score_text, "
         "score_pawns, mate, depth (eval fields are white-POV). "
-        "Illegal candidates come back as per-entry errors."
+        + _TOP_MOVES_ERRORS
     ),
+    script_description=_TOP_MOVES_RANKS + _TOP_MOVES_ERRORS,
     input_schema=object_schema(
         {
             _MOVES_KEY: string_list_prop(
@@ -1707,13 +1713,14 @@ def _strip_move_prefix(raw: str) -> str:
 
 
 def _parse_move_or_error(
-    board: chess.Board, candidate: str,
+    board: chess.Board, candidate: str, *, name_ambiguous: bool = False,
 ) -> tuple[chess.Move | None, str | None, str | None]:
     """Core UCI-then-SAN parse of an already prefix-stripped move string.
     Returns (move, None, None) on success, or (None, error_kind, detail).
     Single source of truth for the parse + exception->envelope mapping
     shared by top_moves / validate_move / recommend_move (each wraps the
-    kind/detail in its own result shape)."""
+    kind/detail in its own result shape). `name_ambiguous` (code mode): a
+    move that fits more than one piece names the moves it may mean."""
     if not candidate:
         return None, INVALID_INPUT_ERROR, "empty move string"
     for parse in (board.parse_uci, board.parse_san):
@@ -1721,9 +1728,25 @@ def _parse_move_or_error(
             return parse(candidate), None, None
         except chess.IllegalMoveError as exc:
             return None, _ILLEGAL_MOVE, str(exc)
-        except (chess.InvalidMoveError, chess.AmbiguousMoveError):
+        except chess.AmbiguousMoveError:
+            if name_ambiguous:
+                return None, INVALID_MOVE_ERROR, _ambiguous_detail(board, candidate)
+        except chess.InvalidMoveError:
             continue
     return None, INVALID_MOVE_ERROR, f"could not parse {candidate!r} as UCI or SAN"
+
+
+def _ambiguous_detail(board: chess.Board, san: str) -> str:
+    """Names the moves an ambiguous SAN may mean ('Nf3': Ndf3, Ngf3)."""
+    piece, file, rank, to = chess.SAN_REGEX.match(san).group(1, 2, 3, 4)
+    fits = [
+        board.san(m) for m in board.legal_moves
+        if m.to_square == chess.parse_square(to)
+        and board.piece_at(m.from_square).symbol().upper() == (piece or "P")
+        and file in (None, chess.FILE_NAMES[chess.square_file(m.from_square)])
+        and rank in (None, chess.RANK_NAMES[chess.square_rank(m.from_square)])
+    ]
+    return f"{san!r} fits more than one piece: pass one of {', '.join(fits)}"
 
 
 # SAN leading-letter -> piece type, for naming the piece an illegal move
@@ -1778,11 +1801,15 @@ def _move_error(board: chess.Board, raw: str, kind: str, detail: str) -> dict:
     return err
 
 
-def _parse_candidate_move(board: chess.Board, raw: str) -> tuple[chess.Move | None, dict | None]:
+def _parse_candidate_move(
+    board: chess.Board, raw: str, *, name_ambiguous: bool = False,
+) -> tuple[chess.Move | None, dict | None]:
     """Try UCI then SAN. Returns (move, None) on success, (None, error_entry)
     on failure. Error entry carries `move_input` so the model can match
     it back to the input list."""
-    move, kind, detail = _parse_move_or_error(board, _strip_move_prefix(raw))
+    move, kind, detail = _parse_move_or_error(
+        board, _strip_move_prefix(raw), name_ambiguous=name_ambiguous,
+    )
     if move is not None:
         return move, None
     return None, {_MOVE_INPUT_KEY: raw, **tool_error(kind, detail)}
@@ -1798,12 +1825,12 @@ def parse_move_canonical(board: chess.Board, raw: str) -> chess.Move | None:
 
 
 def parse_move_reporting(
-    board: chess.Board, raw: str,
+    board: chess.Board, raw: str, *, name_ambiguous: bool = False,
 ) -> tuple[chess.Move | None, str | None, str | None]:
     """Like parse_move_canonical but surfaces (kind, detail) on failure, so a
     caller can distinguish illegal_move (wrong side to move, blocked) from
     invalid_move (unparseable). Same prefix-strip + parse as every move tool."""
-    return _parse_move_or_error(board, _strip_move_prefix(raw))
+    return _parse_move_or_error(board, _strip_move_prefix(raw), name_ambiguous=name_ambiguous)
 
 
 async def _publish_search_start(bus: EventBus, game_id: str) -> None:
@@ -1833,6 +1860,7 @@ def make_top_moves_tool(
     search_cache: SearchCache | None = None,
     multipv_max_provider: MultipvMaxProvider | None = None,
     add_engine_best: bool = False,
+    code_mode: Callable[[], bool] | None = None,
 ) -> AnalyzeTool:
     """Deep-evaluate a model-supplied list of candidate moves. A MultiPV
     engine scores them in one root-restricted search; any candidate it
@@ -1841,7 +1869,8 @@ def make_top_moves_tool(
     `engine_search_start` for the batch, then engine_info events.
     `add_engine_best`: past the live game, the engine's own move joins the
     list, flagged `engine_pick` (a list without it sends the model down
-    weaker lines). `search_cache`: see make_analyze_tool."""
+    weaker lines). `search_cache`: see make_analyze_tool. `code_mode` (True
+    in a code-mode turn): an ambiguous move names the moves it may mean."""
     cache = search_cache or SearchCache()
 
     async def top_moves(input_: dict, *, cancel_token: CancelToken) -> dict:
@@ -1856,6 +1885,7 @@ def make_top_moves_tool(
         truncated = len(raw_moves) > TOP_MOVES_MAX_N
         raw_moves = raw_moves[:TOP_MOVES_MAX_N]
 
+        in_code_mode = code_mode is not None and code_mode()
         parsed: list[chess.Move] = []
         errors: list[dict] = []
         for raw in raw_moves:
@@ -1864,7 +1894,7 @@ def make_top_moves_tool(
                     _MOVE_INPUT_KEY: raw, **tool_error(INVALID_INPUT_ERROR, _MOVE_NOT_STRING),
                 })
                 continue
-            move, err = _parse_candidate_move(board, raw)
+            move, err = _parse_candidate_move(board, raw, name_ambiguous=in_code_mode)
             if err is not None:
                 errors.append(err)
             else:
@@ -2062,12 +2092,13 @@ def make_validate_move_tool(board_provider: BoardProvider) -> AnalyzeTool:
     return validate_move
 
 
+_REPORT_LINE_NAMED = "you may name its moves and the pieces they touch freely."
 _REPORT_LINE_CARD = (
     "Report a continuation here before you narrate it in prose -- the "
     "moves go through this tool, not invented in text. The line is "
-    "replayed and confirmed legal in sequence; once accepted you may name "
-    "its moves and the pieces they touch freely. Starts from the live "
-    "position unless you pass `from_fen`."
+    "replayed and confirmed legal in sequence; once accepted "
+    + _REPORT_LINE_NAMED
+    + " Starts from the live position unless you pass `from_fen`."
 )
 
 
@@ -2095,15 +2126,20 @@ REPORT_LINE_TOOL_SPEC = ToolSpec(
         required=[_MOVES_KEY],
     ),
     card=_REPORT_LINE_CARD,
+    script_note="Once accepted, " + _REPORT_LINE_NAMED,
     returns=f"{{{_OK_KEY}: True, {_SAN_KEY}, fens: [str], end_fen, {_TRUNCATED_KEY}?: True}}",
 )
 
 
-def make_report_line_tool(board_provider: BoardProvider) -> AnalyzeTool:
+def make_report_line_tool(
+    board_provider: BoardProvider, code_mode: Callable[[], bool] | None = None,
+) -> AnalyzeTool:
     """Build the `report_line` async tool. Pure legality replay (no engine)
     of a model-supplied move sequence from the live board (or `from_fen`),
     validating each move in order. Returns the rendered SAN, per-ply FENs
-    (`fens`, including the start), and the final FEN."""
+    (`fens`, including the start), and the final FEN. `code_mode` (True in
+    a code-mode turn): a move may carry its move number ('2.Nf3'), and an
+    ambiguous one names the moves it may mean."""
     async def report_line(input_: dict, *, cancel_token: CancelToken) -> dict:
         from_fen = input_.get(_FROM_FEN_KEY)
         if from_fen is not None:
@@ -2122,12 +2158,14 @@ def make_report_line_tool(board_provider: BoardProvider) -> AnalyzeTool:
         truncated = len(raw_moves) > REPORT_LINE_MAX_PLIES
         raw_moves = raw_moves[:REPORT_LINE_MAX_PLIES]
 
+        in_code_mode = code_mode is not None and code_mode()
         san_line: list[str] = []
         fens: list[str] = [board.fen()]
         for ply, raw in enumerate(raw_moves):
             if not isinstance(raw, str):
                 return {**tool_error(INVALID_INPUT_ERROR, _MOVE_NOT_STRING), _PLY_KEY: ply}
-            move, kind, detail = _parse_move_or_error(board, _strip_move_prefix(raw))
+            bare = _strip_move_prefix(_MOVE_NUMBER_PREFIX_RE.sub("", raw) if in_code_mode else raw)
+            move, kind, detail = _parse_move_or_error(board, bare, name_ambiguous=in_code_mode)
             if move is None:
                 return {**tool_error(kind, detail), _PLY_KEY: ply, _MOVE_INPUT_KEY: raw}
             san_line.append(board.san(move))
@@ -2846,6 +2884,13 @@ def bare_san(san: str) -> str:
     return san.rstrip(SAN_CHECK_SUFFIX)
 
 
+def _reply_sent_back(line: _IdeaLine, raw: str) -> str | None:
+    """The reply `line` ends on (SAN), when `raw` names it."""
+    before = line.board.copy()
+    reply = before.pop()
+    return before.san(reply) if parse_move_reporting(before, raw)[0] == reply else None
+
+
 def idea_key(idea: str) -> str:
     """An idea label's identity: case- and whitespace-insensitive."""
     return " ".join(idea.lower().split())
@@ -3479,23 +3524,33 @@ _PLAY_OUT_SCRIPT_NOTE = (
 )
 
 
+_PLAY_OUT_STEPS = (
+    "Play an idea out against the opponent, one move at a time. Pass "
+    "the idea (a short label: its first move and aim, e.g. 'Bb5, aim "
+    "d4') and your next move in it; the first call with a new idea "
+    "starts from the live position. The opponent answers with its "
+    "best reply. "
+)
+_PLAY_OUT_ENGINE_BEST = "the engine's best move where you just moved"
+_PLAY_OUT_RULES = (
+    f"A move that drops your eval by more than {MARGIN_SLOT}cp "
+    f"fails (failed=true) and is not kept, unless it is a sacrifice or a "
+    f"forcing move after one. At most {MAX_IDEAS_SLOT} ideas "
+    f"per turn, {MAX_MOVES_SLOT} of your moves each; a rejected "
+    "recommendation opens room for one more idea."
+)
+
 PLAY_OUT_TOOL_SPEC = ToolSpec(
     name=PLAY_OUT_TOOL_NAME,
     description=(
-        "Play an idea out against the opponent, one move at a time. Pass "
-        "the idea (a short label: its first move and aim, e.g. 'Bb5, aim "
-        "d4') and your next move in it; the first call with a new idea "
-        "starts from the live position. The opponent answers with its "
-        "best reply. Returns the reply, the idea's line in SAN, its FEN, "
-        "engine_best: the engine's best move where you just moved, "
+        _PLAY_OUT_STEPS
+        + "Returns the reply, the idea's line in SAN, its FEN, "
+        f"engine_best: {_PLAY_OUT_ENGINE_BEST}, "
         "the eval before and after your move (white-POV), and drop_cp: how "
-        "much your move cost you, from your side (negative: it gained). A "
-        f"move that drops your eval by more than {MARGIN_SLOT}cp "
-        f"fails (failed=true) and is not kept, unless it is a sacrifice or a "
-        f"forcing move after one. At most {MAX_IDEAS_SLOT} ideas "
-        f"per turn, {MAX_MOVES_SLOT} of your moves each; a rejected "
-        "recommendation opens room for one more idea."
+        "much your move cost you, from your side (negative: it gained). "
+        + _PLAY_OUT_RULES
     ),
+    script_description=_PLAY_OUT_STEPS + _PLAY_OUT_RULES,
     input_schema=object_schema(
         {
             PLAY_OUT_IDEA_KEY: string_prop(
@@ -3510,10 +3565,11 @@ PLAY_OUT_TOOL_SPEC = ToolSpec(
     card=_PLAY_OUT_CARD,
     script_note=_PLAY_OUT_SCRIPT_NOTE,
     returns=(
-        f"{{{PLAY_OUT_IDEA_KEY}, {MOVE_KEY}, {_REPLY_KEY}: str | None, {LINE_KEY}, "
+        f"{{{PLAY_OUT_IDEA_KEY}, {MOVE_KEY}, {_REPLY_KEY}: str | None, {LINE_KEY}: SAN, "
         f"{FEN_KEY}, {_EVAL_BEFORE_KEY}, {_EVAL_AFTER_KEY}, {_DROP_KEY}?: int (your "
         "move's cost from your side; negative: it gained), "
-        f"{_ENGINE_BEST_KEY}?: str, {_FAILED_KEY}?: True, {REASON_KEY}?, {_NOTE_KEY}?}}; "
+        f"{_ENGINE_BEST_KEY}?: str ({_PLAY_OUT_ENGINE_BEST}), {_FAILED_KEY}?: True, "
+        f"{REASON_KEY}?, {_NOTE_KEY}?}}; "
         f"an eval is {{{_EVAL_FIELDS_SHAPE}}}, white-POV"
     ),
 )
@@ -3533,6 +3589,10 @@ _LINE_OVER_ERROR = "line_over"
 _LINE_OVER_DETAIL = "this idea's line has ended the game; play out another idea"
 _LINE_CONTINUES_NOTE = (
     "This idea's label continues its line (`line`): your move is played after it."
+)
+# code mode: the move sent is the reply the line already holds
+_REPLY_PLAYED_NOTE = (
+    "{san} is the opponent's reply, already played in `line`: pass your own next move."
 )
 _STEP_FAILED_REASON = (
     "{san} drops the eval and is not kept; the line stays where it was. "
@@ -3615,7 +3675,9 @@ def make_play_out_tool(
     step back. `code_mode` (True in a code-mode turn): a new idea opening
     with the engine's own move takes no slot, and a step that gives
     material up and loses past the margin fails when it gives check or
-    comes later in an idea that did not open with a sacrifice. The
+    comes later in an idea that did not open with a sacrifice; the reply
+    sent back as the model's own move is named as the reply, and an
+    ambiguous move names the moves it may mean. The
     eval before is a search of the line's position; the search after the
     model's move gives the eval after and, as its pv[0], the opponent's
     reply -- two searches per step (more for a step that would fail: see
@@ -3657,9 +3719,9 @@ def make_play_out_tool(
         # Kept moves alternate the model's and the reply: own moves round up.
         if (len(line.moves) + 1) // PLIES_PER_MOVE >= caps.max_moves:
             return tool_error(_IDEA_DONE_ERROR, _IDEA_DONE_DETAIL.format(moves=caps.max_moves))
-        move, kind, detail = parse_move_reporting(line.board, raw)
-        opening = move if move is not None and not line.moves else None
         strict = code_mode is not None and code_mode()
+        move, kind, detail = parse_move_reporting(line.board, raw, name_ambiguous=strict)
+        opening = move if move is not None and not line.moves else None
         free = strict and opening is not None and opening == record.engine_best
         if not free and not record.has_room(idea, opening):
             return tool_error(_IDEA_LIMIT_ERROR, _IDEA_LIMIT_DETAIL)
@@ -3672,6 +3734,8 @@ def make_play_out_tool(
                 # the model may think the label restarts the idea
                 err[LINE_KEY] = _numbered_san(board, line.moves)
                 err[_NOTE_KEY] = _LINE_CONTINUES_NOTE
+                if strict and own_turn and (reply := _reply_sent_back(line, raw)):
+                    err[_NOTE_KEY] = _REPLY_PLAYED_NOTE.format(san=reply)
             return err
         mover = line.board.turn
         after = line.board.copy()

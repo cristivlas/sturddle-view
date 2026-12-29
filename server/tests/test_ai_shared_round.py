@@ -180,13 +180,17 @@ async def test_recommend_after_a_play_out_runs_again():
 @pytest.mark.asyncio
 async def test_call_after_a_final_pick_in_its_round_is_refused():
     final = {"ok": True, "uci": "e2e4", "san": "e4", FINAL_KEY: True}
-    provider, dispatched, _events = await _run([
+    provider, dispatched, events = await _run([
         [_call("r", "recommend_move", move="e4"), _call("p", "piece_at", square="e2")],
         _DONE,
         _DONE,
     ], outputs={"recommend_move": final})
     assert dispatched == ["recommend_move:e4"]
-    assert _results(provider)["p"]["error"] == _MOVE_FINAL_ERROR
+    outputs = {
+        e.payload["tool_use_id"]: e.payload["output"]
+        for e in events if e.kind == "ai_tool_call_complete"
+    }
+    assert outputs["p"]["error"] == _MOVE_FINAL_ERROR
     # chosen before the pick turned final: no refusal round, the turn goes on
     assert provider.stream_calls == 2
 

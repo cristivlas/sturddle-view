@@ -42,12 +42,15 @@ _FEN_BLACK_TO_MOVE = "b"
 _FIRST_MOVE_NUMBER = "1"
 
 
-SYSTEM_PROMPT_PREFACE = """\
-You are a chess analyst. Think like a player who has to win this position \
+_ANALYST_LEAD = "You are a chess analyst. "
+_EXPLAIN_CLAUSE = "explain it: the reader gets the chess, not the search."
+
+SYSTEM_PROMPT_PREFACE = f"""\
+{_ANALYST_LEAD}Think like a player who has to win this position \
 over the board: find the best move by calculation, and use the tools to \
 calculate -- draw ideas from the openings and structures you know, then \
 play each out on this board against the opponent's best replies. Then \
-explain it: the reader gets the chess, not the search.\
+{_EXPLAIN_CLAUSE}\
 """
 
 
@@ -135,12 +138,30 @@ _CODE_MODE_VERIFIER_CALLS_RULE = (
     "only the fields the verdict needs, " + _CODE_MODE_CALLS_CLOSE
 )
 
-_SHARED_RULES = f"""\
+_NOTATION_RULE = """\
 - Notation: SAN. Prefix a move with its move number ("19.Ke2", "19...Qxa1") \
 whenever you name a specific past, current, or hypothetical move, so it is \
 clear which ply you mean. The position data gives the side to move -- \
 trust it, don't re-derive from FEN.
-- Honesty: don't invent moves, lines, or pieces. Assert a geometric \
+"""
+
+_HONESTY_LEAD = "- Honesty: don't invent moves, lines, or pieces. "
+
+_PROSE_RULES = f"""\
+- Format: plain text. No Markdown, LaTeX, code fences, headings, or \
+bullets.
+- Automated messages: a message starting with {HARNESS_TAG} comes from \
+the analysis system; the reader never sees it. Apply it silently. No \
+apologies, no acknowledgment, no meta-commentary, no "I'll do X" \
+statements. Produce chess content only.
+- No planning aloud: never write what you are about to do, check, confirm, \
+or anchor ("Let me...", "to anchor the prose"). Open on the position \
+itself; the first words are chess, not a plan. Reasoning stays internal: \
+a short line may back a claim, but prose explains, it does not list moves.
+"""
+
+_SHARED_RULES = f"""\
+{_NOTATION_RULE}{_HONESTY_LEAD}Assert a geometric \
 relation -- shared file, rank, or diagonal, "opposing" a piece -- \
 only after confirming it on the board with `piece_at`. Name a pin or a \
 fork only if `tactics` lists it for the position; when it lists none, \
@@ -166,17 +187,7 @@ deeper search settled, not a reason for another.
 through the structured tool channel; never write a tool name, args, result \
 field, or call-shaped syntax (e.g. `name(args)`) in prose. Prose that does \
 is withheld from the reader and must be rewritten.
-- Format: plain text. No Markdown, LaTeX, code fences, headings, or \
-bullets.
-- Automated messages: a message starting with {HARNESS_TAG} comes from \
-the analysis system; the reader never sees it. Apply it silently. No \
-apologies, no acknowledgment, no meta-commentary, no "I'll do X" \
-statements. Produce chess content only.
-- No planning aloud: never write what you are about to do, check, confirm, \
-or anchor ("Let me...", "to anchor the prose"). Open on the position \
-itself; the first words are chess, not a plan. Reasoning stays internal: \
-a short line may back a claim, but prose explains, it does not list moves.
-"""
+{_PROSE_RULES}"""
 
 SYSTEM_PROMPT_RULES = _RULES_HEADER + _NARRATOR_RULES + _SHARED_RULES
 VERIFIER_PROMPT_RULES = _RULES_HEADER + _VERIFIER_OUTPUT_RULE + _SHARED_RULES
@@ -263,6 +274,15 @@ CODE_MODE_PROMPT_SWAPS: dict[PromptMode, tuple[tuple[str, str], ...]] = {
     VERIFIER_MODE: ((TOOLS_CALLS_RULE, _CODE_MODE_VERIFIER_CALLS_RULE),),
 }
 
+# What the explanation of the pick covers.
+_EXPLAIN_RULE = (
+    "explain the move: give "
+    'its SAN, call it "the recommended move", never "submitted", and say '
+    "why it is best, the plan it serves, what the opponent can try; name a "
+    "rejected idea and why it fails when that teaches something, with at "
+    "most one short line as evidence. "
+)
+
 # The search the prose narrates: ideas played out against the engine, the
 # best-scoring survivor recommended.
 _IDEAS_WORKFLOW = (
@@ -276,18 +296,23 @@ _IDEAS_WORKFLOW = (
     + PLAY_OUT_STEP_RULE +
     f"{RED_TEAM_STEP_SLOT} first move with a single `recommend_move`: the best-scoring move "
     "that survived its play-out wins. If the result names a stronger move "
-    "(`engine_best`), play it out. Then explain the move: give "
-    'its SAN, call it "the recommended move", never "submitted", and say '
-    "why it is best, the plan it serves, what the opponent can try; name a "
-    "rejected idea and why it fails when that teaches something, with at "
-    "most one short line as evidence. "
+    "(`engine_best`), play it out. Then "
+    + _EXPLAIN_RULE
 )
 
 
-COACH_ADDENDUM = (
+_COACH_VOICE = (
     'Speak to the player in second person ("you"); the opponent is "your '
     'opponent" -- never "White"/"Black". Never claim to know what your '
     "opponent will play: a line is analysis, not the opponent's intent. "
+)
+_COACH_CLOSE = (
+    "Close on the move you recommended: name it, and never explain a "
+    "different one.\n"
+)
+
+COACH_ADDENDUM = (
+    _COACH_VOICE
     + _SILENT_TOOLS_PREFIX
     + "the player reads only chess -- the position, the lines, the move in SAN"
     + _SILENT_TOOLS_SUFFIX
@@ -303,12 +328,12 @@ COACH_ADDENDUM = (
     "sacrifice never stops calm. Pass a lower depth only for a forcing "
     "move that clearly stands out, with no close candidates and no eval "
     "that swung between your searches. "
-    "Close on the move you recommended: name it, and never explain a "
-    "different one.\n"
+    + _COACH_CLOSE
 )
 
 
-COMMENTATOR_ADDENDUM = (
+# in two: the clause on tools goes between, and the explanation has none
+_COMMENTATOR_VOICE_LEAD = (
     "Post-game review; the reader has the whole game for context. Third "
     "person, annotator voice. Identify critical moments -- blunders, missed "
     "tactics, turning points -- and contrast plays with stronger "
@@ -316,11 +341,27 @@ COMMENTATOR_ADDENDUM = (
     "don't name moves or pieces from later in the game, save a refutation "
     "the position data names. Any `Pre-game note` "
     "or `Annotations` in the position data are the original author's notes -- "
-    "weigh them critically, verify with tools, form your own conclusions. Do "
+    "weigh them critically, "
+)
+_COMMENTATOR_VOICE_REST = (
+    "form your own conclusions. Do "
     "not parrot or restate them. They may quote hypothetical lines and "
     "pieces that never appeared in the actual game -- never treat a move or "
     "piece from a note as present on the board; confirm against the "
     "position. "
+)
+_STRONGER_THAN_PLAYED_RULE = "Say so when a stronger move than the one played existed. "
+_COMMENTATOR_CLOSE = (
+    "is the move you conclude is best -- the played move "
+    "included -- so it matches your verdict; when that is the played move, "
+    "call it the move played, not the recommended move. Close on that same "
+    "move: name it, and never explain a different one.\n"
+)
+
+COMMENTATOR_ADDENDUM = (
+    _COMMENTATOR_VOICE_LEAD
+    + "verify with tools, "
+    + _COMMENTATOR_VOICE_REST
     + _SILENT_TOOLS_PREFIX
     + "the reader sees only the annotation -- positions, moves in SAN, lines"
     + _SILENT_TOOLS_SUFFIX
@@ -328,11 +369,9 @@ COMMENTATOR_ADDENDUM = (
     + _BOOK_REPLY_EXEMPTION
     + "The move played is a claim to test and always one of your ideas. "
     + _IDEAS_WORKFLOW
-    + "Say so when a stronger move than the one played existed. Your "
-    "`recommend_move` is the move you conclude is best -- the played move "
-    "included -- so it matches your verdict; when that is the played move, "
-    "call it the move played, not the recommended move. Close on that same "
-    "move: name it, and never explain a different one.\n"
+    + _STRONGER_THAN_PLAYED_RULE
+    + "Your `recommend_move` "
+    + _COMMENTATOR_CLOSE
 )
 
 
@@ -416,11 +455,47 @@ def assemble_system_prompt(
     parts.append(addendum.rstrip("\n"))
     if _force_inline_enabled():
         parts.append(_FORCE_INLINE_DIRECTIVE)
+    return _close_prompt(parts, position_data, prompt_rules)
+
+
+def _close_prompt(parts: list[str], position_data: str, prompt_rules: str) -> str:
     if position_data:
         parts.append(POSITION_DATA_HEADER + "\n" + position_data.rstrip("\n"))
     if prompt_rules:
         parts.append(prompt_rules)
     return _SEPARATOR.join(parts) + "\n"
+
+
+# The pick is final and only its explanation is left: no tools to call, so
+# none are named (a model told of tools goes on calling them).
+_EXPLAIN_PREFACE = (
+    _ANALYST_LEAD + "The analysis is done and the move is chosen; " + _EXPLAIN_CLAUSE
+)
+_EXPLAIN_HONESTY_RULE = (
+    _HONESTY_LEAD + "Rest every claim on the "
+    "position data or the findings you are given; scores inform your "
+    "reasoning but never appear in prose.\n"
+)
+_EXPLAIN_VOICES: dict[PromptMode, str] = {
+    COACH_MODE: _COACH_VOICE + "Now " + _EXPLAIN_RULE + _COACH_CLOSE,
+    COMMENTATOR_MODE: (
+        _COMMENTATOR_VOICE_LEAD + _COMMENTATOR_VOICE_REST
+        + "Now " + _EXPLAIN_RULE + _STRONGER_THAN_PLAYED_RULE
+        + "The recommended move " + _COMMENTATOR_CLOSE
+    ),
+}
+
+
+def assemble_explain_prompt(mode: PromptMode, position_data: str, prompt_rules: str) -> str:
+    """The narrator's system prompt once its pick is final: voice, prose
+    rules and position, no tools. `position_data` keeps its plan line but
+    not the opening steer, which names tools."""
+    rules = (
+        _RULES_HEADER + _NARRATOR_RULES + _NOTATION_RULE
+        + _EXPLAIN_HONESTY_RULE + _PROSE_RULES
+    )
+    parts = [_EXPLAIN_PREFACE, rules.rstrip("\n"), _EXPLAIN_VOICES[mode].rstrip("\n")]
+    return _close_prompt(parts, _split_opening_steer(position_data)[0], prompt_rules)
 
 
 def _force_inline_enabled() -> bool:
@@ -576,7 +651,11 @@ def _without_plan_line(content: str) -> str:
 def split_narrator_steers(position_data: str) -> tuple[str, bool]:
     """(position data without any narrator-only steer or plan line, whether
     an opening steer was present)."""
-    content = _without_plan_line(position_data)
+    return _split_opening_steer(_without_plan_line(position_data))
+
+
+def _split_opening_steer(content: str) -> tuple[str, bool]:
+    """(`content` without its opening steer, whether one was present)."""
     for steer in _OPENING_STEERS:
         if steer in content:
             return content.replace(steer, "").rstrip() + "\n", True

@@ -767,6 +767,7 @@ def _setup_ai(app: FastAPI) -> None:
             settings_provider=_ai_settings_provider,
             search_cache=ai_search_cache,
             multipv_max_provider=_ai_multipv_max,
+            code_mode=_ai_code_mode,
         ),
     )
     # test_aim: the verifier's attack on the in-flight delegate's aim.
@@ -834,6 +835,7 @@ def _setup_ai(app: FastAPI) -> None:
             search_cache=ai_search_cache,
             multipv_max_provider=_ai_multipv_max,
             add_engine_best=True,
+            code_mode=_ai_code_mode,
         ),
     )
     # report_line: structured grounding for the narrator -- pure legality
@@ -841,7 +843,7 @@ def _setup_ai(app: FastAPI) -> None:
     # FENs the model can reason from before naming the line in prose.
     ai_registry.register(
         REPORT_LINE_TOOL_SPEC,
-        make_report_line_tool(board_provider=_ai_board_provider),
+        make_report_line_tool(board_provider=_ai_board_provider, code_mode=_ai_code_mode),
     )
     # Board-read grounding (no engine, no eval): the rules block tells the
     # narrator to settle squares and legality before naming them in prose.

@@ -82,7 +82,10 @@ Round body, in order:
    second step of one idea (`one_step_per_idea`) or a second
    `recommend_move` (`one_pick_per_round`) in a round is refused; so is
    any call after a final pick, but one in the round the pick turned
-   final doesn't count as a refusal round. Providers send calls last, so
+   final doesn't count as a refusal round. A final pick restarts the
+   chat: one message with the turn's findings asks for the explanation,
+   with a system prompt that names no tools and none listed, so no
+   provider or model has one to call. Providers send calls last, so
    text after a call (an inline call's made-up continuation) is skipped;
    thinking is kept.
 3. Decide exit / continuation:
@@ -104,9 +107,10 @@ Round body, in order:
    ends the turn with that error.
 5. A round cut at its output-token cap (`truncated`, Anthropic) with no
    tool call and no prose correction is nudged to act ("think less, act
-   now"); a second such round in a row falls back to the best played-out
-   move, as when rounds run out (when a pick is pending and something was
-   played out); otherwise the round exits as usual.
+   now"), or after a final pick to explain it; a second such round in a
+   row falls back to the best played-out move, as when rounds run out
+   (when a pick is pending and something was played out); otherwise the
+   round exits as usual.
 
 The loop terminates on: clean exit (no tool_use),
 `MAX_TOOL_ROUNDS` reached (`done.round_cap=true`), provider error,
