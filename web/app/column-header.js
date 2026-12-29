@@ -5,9 +5,12 @@
 // out in onLayout(cols), which runs after every header rebuild.
 //
 // Column descriptor: { key, label, width, menuLabel?, colClass?, thClass?,
-// alwaysOn?, defaultHidden?, pinEnd? }. menuLabel names a column in the
-// Columns menu when its header label is blank. A pinEnd column stays last and
-// shown; in px mode it is the auto-width column that takes the remaining space.
+// alwaysOn?, defaultHidden?, pinEnd?, neverClip? }. menuLabel names a column
+// in the Columns menu when its header label is blank. A pinEnd column stays
+// last and shown; in px mode it is the auto-width column that takes the
+// remaining space.
+// A neverClip column (pct mode, fit trait) keeps its content's width at the
+// default widths and in Auto-fit; the others give way. A drag can narrow it.
 
 import { loadJson, saveJson } from "./storage.js";
 import { attachColumnResize } from "./col-resize.js";
@@ -100,15 +103,35 @@ function reconcileLayout(columns, saved, fixedOrder, unit) {
   return { order: ordered, hidden, widths, auto: saved.auto === true };
 }
 
+// The px each neverClip column (keep[i]) holds: its minimum, at least minPct,
+// all scaled down together if the others would drop under minPct. 0 for the
+// others.
+function keptPx(minimum, available, minPct, keep) {
+  const floor = (minPct / FULL_PCT) * available;
+  const kept = minimum.map((w, i) => (keep[i] ? Math.max(w, floor) : 0));
+  const others = keep.filter((k) => !k).length;
+  const scale = Math.min(1, Math.max(0, available - floor * others) / (sum(kept) || 1));
+  return kept.map((w) => w * scale);
+}
+
+// Default widths (%) with each neverClip column at least the px it holds;
+// the others share the rest in proportion.
+function holdPcts(pcts, held, available, keep) {
+  const heldPcts = pcts.map((w, i) => (keep[i] ? Math.max(w, (held[i] / available) * FULL_PCT) : 0));
+  const others = sum(pcts.filter((_, i) => !keep[i]));
+  return pcts.map((w, i) => (keep[i] ? heldPcts[i] : (w * (FULL_PCT - sum(heldPcts))) / others));
+}
+
 // Column widths (% of the body) from each column's natural (max-content) px
 // width and its minimum (natural plus room for a sort arrow), never under
 // minPct. All fit: every column gets its natural width plus an equal share
 // of the spare, so the gaps between contents are even; one the share leaves
 // under its minimum sits there and drops out of it. Overflow: columns whose
 // minimum is no wider than an even share of the space keep it
-// (water-filling), and the wider ones split what's left evenly. Too many
-// columns for the minPct floor: equal shares.
-export function fitPcts(natural, minimum, available, minPct) {
+// (water-filling), and the wider ones split what's left evenly; neverClip
+// columns (keep[i]) take theirs first. Too many columns for the minPct
+// floor: equal shares.
+export function fitPcts(natural, minimum, available, minPct, keep = natural.map(() => false)) {
   const n = natural.length;
   if (minPct * n >= FULL_PCT || available <= 0) return natural.map(() => FULL_PCT / n);
   const floor = (minPct / FULL_PCT) * available;
@@ -125,13 +148,15 @@ export function fitPcts(natural, minimum, available, minPct) {
     }
     return natural.map((w, i) => (Math.max(w + extra, px[i]) / available) * FULL_PCT);
   }
-  let free = px.map((_, i) => i);
-  let budget = available;
-  for (;;) {
+  const held = keptPx(minimum, available, minPct, keep);
+  keep.forEach((k, i) => { if (k) px[i] = held[i]; });
+  let free = px.map((_, i) => i).filter((i) => !keep[i]);
+  let budget = available - sum(held);
+  while (free.length) {
     const share = budget / free.length;
     const fits = free.filter((i) => px[i] <= share);
     if (!fits.length) {
-      // Each step keeps share >= floor (available >= n * floor).
+      // Each step keeps share >= floor (keptPx leaves the others theirs).
       free.forEach((i) => { px[i] = share; });
       break;
     }
@@ -823,6 +848,7 @@ export function createColumnHeader({
   let liveSizes = [];
   let applyLive = null;
   let buttonRoom = 0;
+  let dragged = false;
   const room = BUTTON_ROOM[unit];
   const px = unit === WIDTH_UNIT.PX;
 
@@ -881,13 +907,21 @@ export function createColumnHeader({
   // Floors per shown column; the first also keeps its button room.
   const minAt = (i) => (px ? MIN_COL_PX : minPct) + (i ? 0 : buttonRoom);
 
-  // The sized columns (shown; px: the fixed ones) and their shown sizes.
-  function shownSizes(cols) {
+  // No shown column has been given a width by a drag or Auto-fit.
+  const atDefaults = () => visibleCols().every((c) => layout.widths[c.key] === c.width);
+  // Default widths a neverClip column may raise; not mid-drag, which would
+  // undo the drag.
+  const holdsContent = () => !px && !layout.auto && !dragged
+    && visibleCols().some((c) => c.neverClip) && atDefaults();
+
+  // The sized columns (shown; px: the fixed ones) and their shown sizes;
+  // adjust() edits the stored ones first.
+  function shownSizes(cols, adjust = (stored) => stored) {
     const sized = px ? cols.filter((c) => !c.pinEnd) : cols;
     const total = weightSum(layout, sized);
     const stored = sized.map((c) => (px ? layout.widths[c.key] : (layout.widths[c.key] / total) * FULL_PCT));
     buttonRoom = stored.length ? measureButtonRoom() : 0;
-    return { sized, sizes: room.show(stored, buttonRoom) };
+    return { sized, sizes: room.show(adjust(stored), buttonRoom) };
   }
 
   // Widths for the shown columns: pct of the table, or px for the fixed
@@ -896,9 +930,17 @@ export function createColumnHeader({
     const colEls = [Array.from(headColgroup.children), Array.from(bodyColgroup.children)];
     const { sized, sizes } = shownSizes(cols);
     liveSizes = sizes;
+    dragged = false;
     const apply = px ? makePxApplySizes(colEls, [headTable, bodyTable], minAt, () => bodyScroll.clientWidth) : makePctApplySizes(colEls, minAt);
     // A resize drag is a manual width: it ends Auto-fit (saved on release).
-    const applySizes = (s, rctx) => { if (rctx) layout.auto = false; apply(s, rctx); onSizes?.(); };
+    const applySizes = (s, rctx) => {
+      if (rctx) {
+        layout.auto = false;
+        dragged = true;
+      }
+      apply(s, rctx);
+      onSizes?.();
+    };
     applyLive = applySizes;
     resizeCtrl?.destroy();
     resizeCtrl = null;
@@ -915,6 +957,9 @@ export function createColumnHeader({
       applySizes,
       dragLineHeight,
       onSave: (s) => {
+        // A press without a move sets no width.
+        if (!dragged) return;
+        dragged = false;
         const kept = room.store(s, buttonRoom);
         if (px) sized.forEach((c, i) => { layout.widths[c.key] = kept[i]; });
         else storeVisiblePcts(layout, sized, kept);
@@ -948,36 +993,54 @@ export function createColumnHeader({
     autoFit?.schedule();
   }
 
-  // Stored widths fit to content. The first column's measure includes the
-  // Columns button, which its button room covers. px: each fixed column at
-  // its minimum width; pct: see fitPcts.
-  function fitColumns() {
-    const cols = visibleCols();
+  // naturalWidths of `cols` and the px they share. The first column's measure
+  // includes the Columns button, which its button room covers.
+  function measureColumns(cols) {
     const btnPx = menuButtonPx(thead);
     // px: the pinEnd column takes the rest, so its content isn't measured.
     const skip = new Set(px ? cols.flatMap((c, i) => (c.pinEnd ? [i] : [])) : []);
     const { natural, minimum } = naturalWidths({ wrap, headTable, bodyTable, thead, tbody, picker, skip });
     natural[0] -= btnPx;
     minimum[0] -= btnPx;
+    return { natural, minimum, available: bodyTable.getBoundingClientRect().width - btnPx };
+  }
+  const keepFlags = (cols) => cols.map((c) => !!c.neverClip);
+
+  // Stored widths fit to content. px: each fixed column at its minimum
+  // width; pct: see fitPcts.
+  function fitColumns() {
+    const cols = visibleCols();
+    const { natural, minimum, available } = measureColumns(cols);
     if (px) {
       cols.forEach((c, i) => { if (!c.pinEnd) layout.widths[c.key] = Math.max(MIN_COL_PX, minimum[i]); });
       return;
     }
-    const available = bodyTable.getBoundingClientRect().width - btnPx;
-    storeVisiblePcts(layout, cols, fitPcts(natural, minimum, available, minPct));
+    storeVisiblePcts(layout, cols, fitPcts(natural, minimum, available, minPct, keepFlags(cols)));
   }
 
-  // Auto-fit's refit: widths applied in place (a full relayout would rebuild
-  // the header and the rows), not saved. Waits for the first layout; an
-  // unrendered table, for a resize.
+  // Default widths, shown with the neverClip columns' content held; the
+  // stored ones stay the defaults.
+  function holdContent(stored) {
+    const cols = visibleCols();
+    const { minimum, available } = measureColumns(cols);
+    if (available <= 0) return stored;
+    const keep = keepFlags(cols);
+    return holdPcts(stored, keptPx(minimum, available, minPct, keep), available, keep);
+  }
+
+  const followsContent = () => layout.auto || holdsContent();
+  // Auto-fit's and neverClip's refit: widths applied in place (a full
+  // relayout would rebuild the header and the rows), not saved. Waits for the
+  // first layout; an unrendered table, for a resize.
   function refit() {
-    if (!layout.auto || !applyLive || !bodyTable.getBoundingClientRect().width) return;
-    fitColumns();
-    liveSizes.splice(0, liveSizes.length, ...shownSizes(visibleCols()).sizes);
+    if (!followsContent() || !applyLive || !bodyTable.getBoundingClientRect().width) return;
+    if (layout.auto) fitColumns();
+    const { sizes } = shownSizes(visibleCols(), layout.auto ? undefined : holdContent);
+    liveSizes.splice(0, liveSizes.length, ...sizes);
     applyLive(liveSizes);
   }
   const picker = traits.fit ? createRowPicker() : null;
-  const autoFit = traits.fit ? watchAutoFit(tbody, () => layout.auto, refit, picker) : null;
+  const autoFit = traits.fit ? watchAutoFit(tbody, followsContent, refit, picker) : null;
 
   function applyMenuAction({ action, key, dir, order }) {
     if (action === MENU_ACTION.ORDER) layout.order = order;
