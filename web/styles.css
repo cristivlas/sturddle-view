@@ -4452,7 +4452,7 @@ button.recents-btn:disabled { opacity: 0.4; cursor: default; }
 .studio-history-result { font-family: var(--wa-font-family-code); }
 .studio-tourney-created, .studio-tourney-started, .studio-tourney-ended { color: var(--muted); }
 /* Status + optional SPRT pill: clip (no ellipsis) rather than widen. */
-.studio-tourney-tbl tbody td.studio-tourney-status { text-overflow: clip; }
+.studio-tourney-tbl tbody td.studio-tourney-status { text-overflow: clip; padding-inline: 6px 4px; }
 /* Running tourney's Games cell: Arena's progress bar + inline label. */
 .studio-progress { display: flex; align-items: center; gap: 8px; }
 .tournaments-body-main {
