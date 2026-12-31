@@ -49,8 +49,10 @@ const EVAL_ROW_EDGE = Object.freeze({ OWN: "bottom", OPP: "top" });
 // `kind` of a server-parsed UCI line.
 const UCI_KIND = Object.freeze({ POSITION: "position", GO: "go", INFO: "info", BESTMOVE: "bestmove" });
 const PV_PREVIEW_PLIES = 12;
-// A name, clock or score with nothing to show yet (or any more).
+// A name or score with nothing to show yet (or any more).
 const NO_VALUE = "--";
+// A clock with no time to show yet (or after a game ends).
+const NO_CLOCK = "--:--";
 function _evalRowRefs(body, edge) {
   const q = (part) => body.querySelector(`.lg-${part}-${edge}`);
   return {
@@ -261,7 +263,7 @@ function buildLiveGameBox({ windowKey, gameId, proxyId, label, engineName, tourn
     </div>
     <div class="clock-row lg-clock-top">
       <span class="clock-name lg-top-name">${NO_VALUE}</span>
-      <span class="clock-time lg-top-time">${NO_VALUE}</span>
+      <span class="clock-time lg-top-time">${NO_CLOCK}</span>
     </div>
     <div class="lg-board">
       <div class="lg-result-overlay" hidden>
@@ -273,7 +275,7 @@ function buildLiveGameBox({ windowKey, gameId, proxyId, label, engineName, tourn
     </div>
     <div class="clock-row lg-clock-bottom">
       <span class="clock-name lg-bottom-name">${NO_VALUE}</span>
-      <span class="clock-time lg-bottom-time">${NO_VALUE}</span>
+      <span class="clock-time lg-bottom-time">${NO_CLOCK}</span>
     </div>
     <div class="lg-eval lg-eval-bottom">
       <span class="lg-eval-score lg-eval-score-bottom"></span>
@@ -919,7 +921,7 @@ export function openLiveGameWindow({ proxyId, gameId = null, windowKey = gameId 
   function clearFinishedGame() {
     stopTimer();
     lastWtime = lastBtime = null;
-    topTimeEl.textContent = bottomTimeEl.textContent = NO_VALUE;
+    topTimeEl.textContent = bottomTimeEl.textContent = NO_CLOCK;
     for (const row of [ownRow, oppRow]) {
       row.score = null;
       row.scoreEl.textContent = "";

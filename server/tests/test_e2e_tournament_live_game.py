@@ -461,7 +461,7 @@ _OPP_SCORE = ".wb-livegame .lg-eval-score-top"
 _OPP_NAME = ".wb-livegame .lg-top-name"
 _WAITING_OVERLAY = ".wb-livegame .lg-waiting-overlay"
 _CLOCK_TIMES = (".wb-livegame .lg-top-time", ".wb-livegame .lg-bottom-time")
-_NO_CLOCK = "--"
+_NO_CLOCK = "--:--"
 _CLOCKS_ACTIVE = f"() => {{ const c = ({_CLOCK_STATE})(); return [c.topActive, c.bottomActive]; }}"
 _GO = "go wtime 300000 btime 300000"
 _SCORE_SHOWN = "(sel) => !!document.querySelector(sel)?.textContent"
