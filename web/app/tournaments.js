@@ -116,7 +116,6 @@ export function ribbonHtml({ className, ariaLabel, prefix, withWorkspace, withSe
           ${btn("info", "circle-info", TOURNAMENT_DETAILS_LABEL)}
           ${btn("edit", "pen-to-square", EDIT_TOURNAMENT_LABEL, { hostOnly: true })}
           ${btn("duplicate", "copy", COPY_TOURNAMENT_LABEL, { hostOnly: true })}
-          ${sep(true)}
           ${btn("remove", "trash", DELETE_TOURNAMENT_LABEL, { danger: true, hostOnly: true })}
         </div>`;
 }
