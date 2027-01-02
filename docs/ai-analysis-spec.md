@@ -39,9 +39,11 @@ Tournament mode is out of scope.
   alongside `HumanVsEngine` (not methods on it). Mirrors
   `TablebaseProber` / `OpeningBook` siblings.
 - **Server providers:** `server/sturddle_view/llm/` package --
-  `base.py`, `anthropic.py`, `ollama.py`, `openai.py`, `gemini.py` (the
-  last three share `openai_compat.py`'s SSE plumbing; Ollama and Gemini
-  also its chat-completions translation), plus shared `tools.py`,
+  `base.py`, `anthropic.py`, `ollama.py`, `openai.py`, `grok.py`,
+  `gemini.py` (OpenAI and Grok share `responses_compat.py`'s Responses API
+  translation and SSE loop; Ollama and Gemini share `openai_compat.py`'s
+  chat-completions translation and SSE loop, and `responses_compat.py`
+  reuses its SSE/usage plumbing), plus shared `tools.py`,
   `prompts.py`, `transcript.py`, `inline_tool_calls.py`,
   `harmony_strip.py`, `markdown_strip.py`.
 - **Engine tools:** `server/sturddle_view/play/tools_engine.py`
@@ -238,10 +240,10 @@ via `parent_tool_use_id`); its prose/thinking are suppressed. Thinking is
 forced off for the verifier (the engine does the reasoning; thinking only
 adds latency x fan-out and risks Ollama `<think>` leaking into the verdict).
 A model that can't turn thinking off (Anthropic's always-on models, Gemini
-2.5 Pro and 3+, OpenAI models without effort "none") still thinks there,
-at the saved effort. Off is asked for explicitly where the model thinks by
+2.5 Pro and 3+, OpenAI and Grok models without effort "none") still thinks
+there, at the saved effort. Off is asked for explicitly where the model thinks by
 default: `reasoning_effort: "none"` on Gemini 2.5 non-Pro, effort `none`
-on OpenAI models that take it, and low effort on Claude Opus 5, Sonnet 5
+on OpenAI and Grok models that take it, and low effort on Claude Opus 5, Sonnet 5
 and Haiku 5.5 (Anthropic advises against disabling thinking there).
 
 **Anti-hallucination.** Grounding is prompt-driven plus the tools the
@@ -562,11 +564,15 @@ enough.
 
 ### Providers
 
-Four supported providers, all pluggable behind a common abstraction:
+Five supported providers, all pluggable behind a common abstraction:
 
 - Anthropic (native tool use)
 - Ollama (OpenAI-compatible tool format; translation layer)
 - Gemini (OpenAI-compatible SSE against Google's endpoint; Bearer key)
+- Grok (Responses API SSE, stateless `store: false` with
+  `include: ["reasoning.encrypted_content"]` and per-turn
+  `prompt_cache_key`; `/v1/language-models` listing; Bearer key from
+  console.x.ai)
 - OpenAI (Responses API SSE, stateless; each round's output replayed via
   `provider_output`, below; Bearer key from platform.openai.com -- billed
   separately from a ChatGPT subscription)
@@ -607,8 +613,8 @@ Accepted cost: one HTTP/TLS connection per round (pool later if
 warranted).
 
 **Opaque round replay: `provider_output`.** A provider that must send a
-round back as it produced it (OpenAI: reasoning items and assistant
-`phase`, in order) emits one `provider_output` chunk per round, before any
+round back as it produced it (OpenAI and Grok: reasoning items and
+assistant messages, with OpenAI's `phase`, in order) emits one `provider_output` chunk per round, before any
 `tool_use`. The coordinator stores it on that round's assistant message
 under `provider_output` without interpreting it; the provider replays it,
 leaving out calls the coordinator didn't keep. Other providers never emit
@@ -666,8 +672,8 @@ minutes). Failed probes are not cached.
   thinking controls (`mode`, `always_on`, `efforts`) and the Settings
   dialog offers only those. Effort "" (Default) sends no level: the
   model's own default. Anthropic's levels come from the Models API;
-  Gemini's and OpenAI's from per-model tables copied from the vendors'
-  docs (their APIs don't report them). A model missing from a table gets
+  Gemini's, Grok's and OpenAI's from per-model tables copied from the
+  vendors' docs. A model missing from a table gets
   on/off only. A saved value the model can't take (thinking on for a
   model without thinking, a level it doesn't offer) is overwritten when
   the dialog shows the model, and ignored by the provider until then.
@@ -684,6 +690,15 @@ minutes). Failed probes are not cached.
   control and no `reasoning` field. Effort `none` is never offered as a
   level: off sends it, on models that take it; models without it are
   always on.
+- **Grok thinking:** Responses API with `include: ["reasoning.encrypted_content"]`
+  (no `summary` request field). Only `grok-4.3` accepts effort `none` to
+  disable reasoning; `grok-5`, `grok-4.7`, `grok-4.6`, `grok-4.5`,
+  `grok-4`, `grok-build`, `grok-code-fast`, `grok-3-mini` and
+  `*-reasoning` models are always on (`effort` levels per
+  model table). Non-reasoning variants (`*-non-reasoning`, `grok-3`,
+  `grok-2`) get no thinking control and omit `reasoning` and `include`.
+  Multi-agent models are left out of the model list: they take no
+  function tools.
 - All numeric tunables: named module constants, env-var override (SV_
   prefix), optional UI exposure
 
@@ -879,11 +894,12 @@ link, playing the verified line. Client-only.
 ### Settings tab "Analysis"
 
 Flat layout (the master toggle is described in §Ribbon buttons above):
-- Provider (Anthropic / Ollama / Gemini / OpenAI)
+- Provider (Anthropic / Ollama / Gemini / Grok / OpenAI)
 - Model (free-form or dropdown TBD per provider)
 - Provider-specific credentials:
   - Anthropic: API key
   - Gemini: API key (Bearer; base URL fixed to Google's endpoint)
+  - Grok: API key (Bearer; base URL fixed to api.grok.com)
   - OpenAI: API key (Bearer; base URL fixed to api.openai.com)
   - Ollama: base URL (no key)
 - Tunables surfaced as they prove necessary (tool call cap, analyze

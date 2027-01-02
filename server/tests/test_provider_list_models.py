@@ -356,6 +356,30 @@ def test_endpoint_returns_models_for_openai(tmp_path, monkeypatch):
         }}
 
 
+def test_endpoint_returns_models_for_grok(tmp_path, monkeypatch):
+    from sturddle_view.llm import grok as grok_mod
+    body = {"models": [
+        {"id": "grok-4.7", "output_modalities": ["text"]},
+        {"id": "grok-4.3", "output_modalities": ["text"]},
+    ]}
+    _install_fake_httpx(monkeypatch, grok_mod, _FakeResponse(200, body))
+
+    with _client_for_provider(tmp_path, provider="grok", api_key="k") as c:
+        r = c.get("/settings/ai/models")
+        assert r.status_code == 200, r.text
+        assert r.json()["models"] == ["grok-4.3", "grok-4.7"]
+        assert r.json()["thinking"] == {
+            "grok-4.3": {
+                "mode": "toggle", "always_on": False,
+                "efforts": ["", "low", "medium"],
+            },
+            "grok-4.7": {
+                "mode": "toggle", "always_on": True,
+                "efforts": ["", "low", "medium", "high", "xhigh"],
+            },
+        }
+
+
 def test_put_settings_does_not_evict_ollama_models(tmp_path, monkeypatch):
     """Settings changes no longer trigger eviction -- eviction is
     deferred to the next AI analysis turn so an in-flight turn can

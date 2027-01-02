@@ -52,6 +52,7 @@ from .config import (
     LOOPBACK_HOST,
     PROVIDER_ANTHROPIC,
     PROVIDER_GEMINI,
+    PROVIDER_GROK,
     PROVIDER_OLLAMA,
     PROVIDER_OPENAI,
     ROOT_PATH,
@@ -68,6 +69,7 @@ from .llm import CannedProvider, LLMProvider, ToolRegistry
 from .llm.prompts import PLAYED_BLUNDER_NOTE, PLAYED_EVALS_NOTE, render_red_team
 from .llm.anthropic import AnthropicProvider
 from .llm.gemini import GeminiProvider
+from .llm.grok import GrokProvider
 from .llm.ollama import DEFAULT_BASE_URL as _DEFAULT_OLLAMA_BASE_URL, OllamaProvider
 from .llm.openai import OpenAIProvider
 from .netinfo import (
@@ -590,6 +592,7 @@ def create_app(
 # (Anthropic also takes a thinking budget).
 _HOSTED_PROVIDERS = {
     PROVIDER_GEMINI: GeminiProvider,
+    PROVIDER_GROK: GrokProvider,
     PROVIDER_OPENAI: OpenAIProvider,
 }
 

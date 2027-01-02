@@ -80,11 +80,13 @@ function fmtTokensCompact(n) {
 // don't drift per model. Anthropic: cache reads 0.1x, writes (5-minute
 // TTL) 1.25x. Gemini: implicit-cache reads ~0.25x, writes free.
 // OpenAI (GPT-5.6+, default 30-minute lifetime): reads 0.1x (0.05x on
-// some GPT-6 models), writes 1.25x.
+// some GPT-6 models), writes 1.25x. Grok: automatic prompt caching reads
+// ~0.25x on flagship Grok 4.6/4.7 (0.1x-0.25x across models), writes free.
 // Providers not listed (or unknown) show raw counts without eff-in.
 const EFF_IN_WEIGHTS = {
   anthropic: { read: 0.1, write: 1.25 },
   gemini: { read: 0.25, write: 0 },
+  grok: { read: 0.25, write: 0 },
   openai: { read: 0.1, write: 1.25 },
 };
 

@@ -102,10 +102,11 @@ def test_boolean_field_round_trips(client, field):
 
 # --- AI provider enum ----------------------------------------------------
 
-def test_ai_provider_accepts_valid(client):
-    r = _put(client, {"ai_provider": "gemini"})
+@pytest.mark.parametrize("provider", ["gemini", "grok", "openai"])
+def test_ai_provider_accepts_valid(client, provider):
+    r = _put(client, {"ai_provider": provider})
     assert r.status_code == 200, r.text
-    assert _get(client)["ai_provider"] == "gemini"
+    assert _get(client)["ai_provider"] == provider
 
 
 def test_ai_provider_rejects_invalid(client):

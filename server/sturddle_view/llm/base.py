@@ -142,7 +142,7 @@ ToolWireSpec = dict[str, Any]
 
 
 class LLMProvider(ABC):
-    # Stable wire identity ("anthropic", "gemini", "ollama", "openai")
+    # Stable wire identity ("anthropic", "gemini", "grok", "ollama", "openai")
     # carried on usage events so the client can apply provider-specific
     # billing weights. Empty on providers without one (test doubles) --
     # the client then shows raw counts only.
